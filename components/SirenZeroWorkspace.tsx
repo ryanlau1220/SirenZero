@@ -204,7 +204,7 @@ export default function SirenZeroWorkspace() {
 
   return (
     <div
-      className="h-screen w-screen flex flex-col overflow-hidden bg-[#F6F9FC]"
+      className="siren-workspace h-screen w-screen flex flex-col overflow-hidden bg-[#F6F9FC]"
       data-location-id={environment.id}
       data-scenario={disasterState.scenario}
       data-flood-depth={disasterState.floodDepth.toFixed(2)}
@@ -277,10 +277,11 @@ export default function SirenZeroWorkspace() {
         />
 
         {!rehearsalOpen && (
-          <div className="hidden md:block fixed top-[72px] right-4 z-10 max-w-[300px] px-4 py-3 rounded-xl bg-white/95 border border-slate-200 shadow-sm">
-            <p className="text-sm font-semibold text-slate-900">Rehearse before the alarm</p>
-            <p className="mt-1 text-xs leading-relaxed text-slate-600">Make decisions in a hypothetical flood and discover how to prepare your household.</p>
-            <p className="mt-2 text-[11px] leading-relaxed text-slate-500">Simulation only. Shelters and routes are not verified.</p>
+          <div className="workspace-intro hidden md:block fixed top-[72px] right-4 z-10 max-w-[300px] px-4 py-3 rounded-xl bg-white/95 border border-slate-200 shadow-sm">
+            <p className="workspace-intro__eyebrow">PREPAREDNESS / STARTS HERE</p>
+            <p className="workspace-intro__title">Before the alarm,<br /><em>there is a plan.</em></p>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">Make decisions in a hypothetical flood and discover how to prepare your household.</p>
+            <p className="mt-3 text-[11px] leading-relaxed text-slate-500">Simulation only. Shelters and routes are not verified.</p>
           </div>
         )}
       </main>

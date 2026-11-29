@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Loader2, MapPin, Search, X } from 'lucide-react';
 import { CURATED_LOCATIONS } from '@/lib/geospatial/presets';
 import type { GeoEnvironment } from '@/lib/geospatial/types';
+import ThinkingOrb from './ThinkingOrb';
 
 interface SearchResultItem {
   id: string;
@@ -102,7 +103,7 @@ export default function LocationModal({
       aria-modal="true"
       aria-labelledby="location-modal-title"
     >
-      <div className="w-full max-w-xl bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden">
+      <div className="location-modal w-full max-w-xl bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
           <div>
             <h2
@@ -165,6 +166,7 @@ export default function LocationModal({
               {error}
             </div>
           )}
+          {(searching || reconstructingId) && <ThinkingOrb compact label={searching ? 'Searching the map' : 'Reconstructing your neighbourhood'} detail={searching ? 'Finding places in OpenStreetMap.' : 'Gathering buildings, roads and waterways.'} />}
 
           {/* Live Search Hits */}
           {hasSearched && !searching && (

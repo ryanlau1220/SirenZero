@@ -34,7 +34,7 @@ export default function ShelterInspector({
   return (
     <div className="fixed top-[72px] left-4 z-20 flex flex-col gap-2.5 max-w-[330px] pointer-events-none">
       {/* Compact Location Context Header (unboxed metadata, no pills, no pulsing dots) */}
-      <div className="pointer-events-auto bg-white/95 border border-slate-200 rounded-xl shadow-xs px-4 py-3">
+      <div className="location-context pointer-events-auto bg-white/95 border border-slate-200 rounded-xl shadow-xs px-4 py-3">
         <div className="flex items-baseline justify-between gap-2">
           <h1
             className="text-base font-semibold text-slate-900 leading-tight truncate"

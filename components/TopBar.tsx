@@ -1,5 +1,7 @@
 'use client';
 
+import Image from 'next/image';
+
 interface TopBarProps {
   rehearsalOpen: boolean;
   onOpenLocation: () => void;
@@ -18,7 +20,7 @@ export default function TopBar({
   onToggleRehearsal,
 }: TopBarProps) {
   return (
-    <header className="relative z-30 h-14 px-6 bg-white border-b border-slate-200 flex items-center justify-between gap-8 shrink-0">
+    <header className="siren-topbar relative z-30 h-14 px-4 sm:px-6 bg-white border-b border-slate-200 flex items-center justify-between gap-4 sm:gap-8 shrink-0">
       {/* Zone 1: Single-element display wordmark */}
       <a
         href="#top"
@@ -29,7 +31,7 @@ export default function TopBar({
         className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
         style={{ fontFamily: 'var(--font-display)' }}
       >
-        SirenZero
+        <Image src="/siren-logo.png" alt="" width={32} height={32} className="brand-logo" priority /><span>Siren<span className="brand-zero">Zero</span></span>
       </a>
 
       {/* Zone 2: 4 clean single-line navigation controls */}
@@ -78,7 +80,7 @@ export default function TopBar({
               : 'bg-emerald-600 text-white hover:bg-emerald-700'
           }`}
         >
-          {rehearsalOpen ? 'Close Rehearsal' : 'Start Rehearsal'}
+          {rehearsalOpen ? 'Close Rehearsal' : 'Start Rehearsal'} <span aria-hidden="true">↗</span>
         </button>
       </div>
     </header>

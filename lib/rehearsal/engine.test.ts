@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CURATED_LOCATIONS } from '../geospatial/presets';
 import { createGuidedFallback } from './guidedFallback';
+import { partialJsonString, readRehearsalStream } from './stream';
 import {
   applySceneDirective,
   countExposedBuildings,
@@ -20,6 +21,28 @@ test('guided fallback supplies a usable scenario and an explicitly non-AI report
   const report = createGuidedFallback({ ...base, action: 'report' });
   assert.ok('readinessSummary' in report && report.readinessSummary.includes('not an AI assessment'));
   assert.ok('gaps' in report && report.gaps.length === 0);
+});
+
+test('streaming previews decode incomplete JSON safely', () => {
+  assert.equal(partialJsonString('{"narrative":"Rain is rising', 'narrative'), 'Rain is rising');
+  assert.equal(partialJsonString('{"narrative":"Line\\nnext\\u00', 'narrative'), 'Line\nnext');
+  assert.equal(partialJsonString('{"choices":[]}', 'narrative'), '');
+});
+
+test('SSE decoder handles split frames and multibyte text', async () => {
+  const bytes = new TextEncoder().encode('event: preview\ndata: {"text":"Hujan café"}\n\nevent: result\ndata: {"source":"guided"}\n\n');
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += 3) controller.enqueue(bytes.slice(i, i + 3));
+      controller.close();
+    },
+  });
+  const events: Array<{ event: string; data: unknown }> = [];
+  await readRehearsalStream(stream, (event) => events.push(event));
+  assert.deepEqual(events, [
+    { event: 'preview', data: { text: 'Hujan café' } },
+    { event: 'result', data: { source: 'guided' } },
+  ]);
 });
 
 test('applySceneDirective clamps flood depth and blocks named roads', () => {

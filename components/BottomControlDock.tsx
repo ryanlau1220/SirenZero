@@ -92,7 +92,7 @@ export default function BottomControlDock({
         {/* Main Horizontal Control Dock (Solid surface, zero backdrop-filter over WebGL) */}
         {!collapsed && (
           <div
-            className="pointer-events-auto w-full bg-white border border-slate-200 rounded-xl shadow-lg px-4 py-3 space-y-2.5"
+            className="siren-control-dock pointer-events-auto w-full bg-white border border-slate-200 rounded-xl shadow-lg px-4 py-3 space-y-2.5"
             data-testid="bottom-control-dock"
           >
             {/* Row 1: Location Switcher | Scenario Tabs | Camera Presets */}

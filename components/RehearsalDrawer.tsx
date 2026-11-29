@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -8,25 +8,38 @@ import {
   Check,
   ClipboardCopy,
   Info,
-  Loader2,
   RotateCcw,
   Send,
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { sortPreparednessGaps } from '@/lib/rehearsal/engine';
 import { createGuidedFallback } from '@/lib/rehearsal/guidedFallback';
+import { readRehearsalStream } from '@/lib/rehearsal/stream';
+import ThinkingOrb from './ThinkingOrb';
+import RehearsalVisual from './RehearsalVisual';
 import type {
   AlertLevel,
   DisasterState,
   GeoEnvironment,
   HouseholdProfile,
+  RehearsalChoice,
   RehearsalReport,
   RehearsalTurn,
   RouteEvaluation,
   SceneDirective,
 } from '@/lib/geospatial/types';
+
+type RehearsalStep = {
+  alertLevel?: AlertLevel;
+  sirenTitle?: string;
+  narrative: string;
+  critique?: string;
+  consequence?: string;
+  choices?: RehearsalChoice[];
+  sceneDirective?: SceneDirective;
+};
 
 interface RehearsalDrawerProps {
   open: boolean;
@@ -43,7 +56,7 @@ interface RehearsalDrawerProps {
 const SCENARIO_THEMES = [
   {
     id: 'monsoon_flash_flood',
-    title: 'MySiren Level 3 — Rapid Monsoon Flash Flood',
+    title: 'Rapid Monsoon Flash Flood',
     summary: 'Heavy continuous rain causes local drainage and river banks to overflow within 45 minutes.',
   },
   {
@@ -54,7 +67,7 @@ const SCENARIO_THEMES = [
   {
     id: 'night_surge',
     title: 'Late-Night River Surge & Power Cut',
-    summary: 'MySiren alert sounds at 11:30 PM with rapid water rise, low visibility, and congested shelter access.',
+    summary: 'A simulated late-night warning brings rising water and low visibility.',
   },
 ];
 
@@ -93,10 +106,31 @@ export default function RehearsalDrawer({
   const [customResponse, setCustomResponse] = useState('');
   const [report, setReport] = useState<RehearsalReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const [streamPhase, setStreamPhase] = useState('Connecting to the rehearsal guide.');
+  const [streamPreview, setStreamPreview] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [usedGuidedFallback, setUsedGuidedFallback] = useState(false);
   const [copied, setCopied] = useState(false);
   const turnSeqRef = useRef(0);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const reducedMotion = useReducedMotion();
+
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [phase]);
+
+  useEffect(() => {
+    if (loading && bodyRef.current) {
+      bodyRef.current.scrollTo({ top: bodyRef.current.scrollHeight, behavior: 'instant' });
+    }
+  }, [loading]);
+
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (loading && body && body.scrollHeight - body.scrollTop - body.clientHeight < 160) {
+      body.scrollTop = body.scrollHeight;
+    }
+  }, [loading, streamPreview]);
 
   const buildLocationContext = () => {
     const primaryRoute = allRoutes[0];
@@ -141,22 +175,33 @@ export default function RehearsalDrawer({
         history,
         userDecision,
     };
+    setStreamPhase('Connecting to the rehearsal guide.');
+    setStreamPreview('');
     try {
       const res = await fetch('/api/rehearsal', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(50000),
       });
-      const data = await res.json();
       if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        const data = await res.json();
         const requestError = new Error(data.error || 'Invalid rehearsal request.');
         requestError.name = 'InvalidRehearsalRequest';
         throw requestError;
       }
-      if (!res.ok || !data.result) throw new Error('Rehearsal service unavailable');
-      if (data.source === 'guided') setUsedGuidedFallback(true);
-      return data.result;
+      if (!res.ok || !res.body) throw new Error('Rehearsal service unavailable');
+      let completed: { result?: unknown; source?: string } | undefined;
+      await readRehearsalStream(res.body, ({ event, data }) => {
+        const value = data as { message?: string; text?: string; result?: unknown; source?: string };
+        if (event === 'phase' && value.message) setStreamPhase(value.message);
+        if (event === 'preview') setStreamPreview(value.text ?? '');
+        if (event === 'result') completed = value;
+        if (event === 'error') throw new Error(value.message || 'Rehearsal stream interrupted.');
+      });
+      if (!completed?.result) throw new Error('Rehearsal stream ended early.');
+      if (completed.source === 'guided') setUsedGuidedFallback(true);
+      return completed.result as RehearsalStep | RehearsalReport;
     } catch (err) {
       if (err instanceof Error && err.name === 'InvalidRehearsalRequest') throw err;
       setUsedGuidedFallback(true);
@@ -169,7 +214,7 @@ export default function RehearsalDrawer({
     setLoading(true);
     setReport(null);
     try {
-      const step = await callRehearsalApi('start', []);
+      const step = await callRehearsalApi('start', []) as RehearsalStep;
       const firstTurn: RehearsalTurn = {
         id: `agent-1-${++turnSeqRef.current}`,
         stepNumber: 1,
@@ -224,7 +269,7 @@ export default function RehearsalDrawer({
         });
         setPhase('report');
       } else {
-        const step = await callRehearsalApi('respond', nextHistory, clean);
+        const step = await callRehearsalApi('respond', nextHistory, clean) as RehearsalStep;
         const agentTurn: RehearsalTurn = {
           id: `agent-${completedAgentTurns + 1}-${++turnSeqRef.current}`,
           stepNumber: completedAgentTurns + 1,
@@ -292,17 +337,18 @@ export default function RehearsalDrawer({
     <AnimatePresence>
       {open && (
         <motion.aside
-          initial={{ x: 420, opacity: 0.9 }}
+          initial={reducedMotion ? false : { x: 420, opacity: 0.9 }}
           animate={{ x: 0, opacity: 1 }}
-          exit={{ x: 420, opacity: 0.9 }}
-          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          exit={reducedMotion ? { opacity: 1 } : { x: 420, opacity: 0.9 }}
+          transition={{ duration: reducedMotion ? 0 : 0.22, ease: [0.16, 1, 0.3, 1] }}
           aria-label="AI Disaster Rehearsal"
           data-testid="rehearsal-drawer"
-          className="fixed top-14 right-0 bottom-0 z-30 w-full sm:w-[420px] bg-white border-l border-slate-200 shadow-xl flex flex-col"
+          className="rehearsal-drawer fixed top-14 right-0 bottom-0 z-30 w-full sm:w-[440px] bg-white border-l border-slate-200 shadow-xl flex flex-col"
         >
           {/* Drawer Header */}
           <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
             <div>
+              <div className="drawer-kicker">PERSONAL PREPAREDNESS / 01</div>
               <h2
                 className="text-sm font-semibold text-slate-900"
                 style={{ fontFamily: 'var(--font-display)' }}
@@ -336,7 +382,8 @@ export default function RehearsalDrawer({
           </div>
 
           {/* Drawer Body */}
-          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+          <div ref={bodyRef} className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+            <RehearsalVisual phase={phase} step={currentStep} disaster={disasterState} profile={profile} report={report} />
             {usedGuidedFallback && (
               <div role="status" className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
                 AI was unavailable or could not be reached. This rehearsal includes prewritten guidance, which does not assess your decisions. Restart later to try AI again.
@@ -468,6 +515,7 @@ export default function RehearsalDrawer({
                   </label>
                 </div>
 
+                {loading && <><ThinkingOrb label="Preparing your scenario" detail={streamPhase} />{streamPreview && <div className="stream-preview" aria-live="off"><span>RESPONSE IN PROGRESS · MAY CHANGE</span><p>{streamPreview}</p></div>}</>}
                 <button
                   type="button"
                   disabled={loading}
@@ -476,8 +524,7 @@ export default function RehearsalDrawer({
                 >
                   {loading ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                      <span>Generating local scenario...</span>
+                      <span>Preparing scenario...</span>
                     </>
                   ) : (
                     <>
@@ -492,7 +539,7 @@ export default function RehearsalDrawer({
             {/* PHASE 2: ACTIVE MULTI-TURN REHEARSAL */}
             {phase === 'active' && (
               <div className="space-y-4">
-                {turns.map((turn) => {
+                {turns.map((turn, index) => {
                   if (turn.role === 'user') {
                     return (
                       <div
@@ -506,7 +553,7 @@ export default function RehearsalDrawer({
                   }
 
                   return (
-                    <div key={turn.id} className="space-y-2.5">
+                    <div key={turn.id} className="rehearsal-turn space-y-2.5">
                       {/* MySiren Alert Header */}
                       <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
                         <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
@@ -529,13 +576,15 @@ export default function RehearsalDrawer({
                         <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 text-xs text-slate-800 space-y-1">
                           <div className="font-semibold text-amber-900">What to reconsider</div>
                           <p className="leading-relaxed">{turn.critique}</p>
-                          {turn.consequence && (
-                            <p className="text-slate-600 pt-1 border-t border-amber-200/70"><strong>What changed in the scenario: </strong>
-                              {turn.consequence}
-                            </p>
-                          )}
                         </div>
                       )}
+
+                      {turn.consequence && <div className="decision-bridge" aria-label="Your decision and the next simulated change">
+                        <div><span>01 / YOUR DECISION</span><p>{turns[index - 1]?.role === 'user' ? turns[index - 1].narrative : 'The rehearsal continues'}</p></div>
+                        <div className="decision-bridge__arrow" aria-hidden="true">↓</div>
+                        <div><span>02 / NEXT IN THE SCENARIO</span><p>{turn.consequence}</p></div>
+                        <small>Hypothetical sequence · not a prediction</small>
+                      </div>}
 
                       {/* Scenario Narrative */}
                       <p className="text-sm text-slate-800 leading-relaxed">{turn.narrative}</p>
@@ -549,15 +598,15 @@ export default function RehearsalDrawer({
                     <div className="text-xs font-medium text-slate-500">
                       Choose your response or type your own action:
                     </div>
-                    {latestAgentTurn.choices.map((choice) => (
+                    {latestAgentTurn.choices.map((choice, index) => (
                       <button
                         key={choice.id}
                         type="button"
                         onClick={() => handleSubmitDecision(choice.label)}
                         className="w-full text-left p-3 rounded-lg border border-slate-200 hover:border-emerald-600 hover:bg-emerald-50/40 transition-colors cursor-pointer space-y-0.5"
                       >
-                        <div className="text-xs font-semibold text-slate-900">
-                          {choice.label}
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                          <span className="choice-number" aria-hidden="true">0{index + 1}</span>{choice.label}
                         </div>
                         <div className="text-xs text-slate-500">{choice.detail}</div>
                       </button>
@@ -566,14 +615,7 @@ export default function RehearsalDrawer({
                 )}
 
                 {loading && (
-                  <div className="flex items-center gap-2 py-3 text-xs text-slate-600">
-                    <Loader2 className="w-4 h-4 animate-spin text-emerald-600" aria-hidden="true" />
-                    <span>
-                      {currentStep >= MAX_TURNS
-                        ? 'Analyzing your preparedness gaps...'
-                        : 'Evaluating your decision & updating 3D scene...'}
-                    </span>
-                  </div>
+                  <><ThinkingOrb label={currentStep >= MAX_TURNS ? 'Preparing your debrief' : 'Considering your decision'} detail={streamPhase} />{streamPreview && <div className="stream-preview" aria-live="off"><span>RESPONSE IN PROGRESS · MAY CHANGE</span><p>{streamPreview}</p></div>}</>
                 )}
               </div>
             )}

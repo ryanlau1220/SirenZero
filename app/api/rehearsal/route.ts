@@ -1,6 +1,7 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
 import { createGuidedFallback } from '@/lib/rehearsal/guidedFallback';
+import { partialJsonString } from '@/lib/rehearsal/stream';
 import type {
   DisasterState,
   HouseholdProfile,
@@ -18,6 +19,34 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+type StreamEmitter = (event: string, data: unknown) => void;
+
+function eventResponse(run: (emit: StreamEmitter) => Promise<unknown>) {
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const emit: StreamEmitter = (event, data) => {
+        if (!cancelled) controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+      try {
+        const result = await run(emit);
+        emit('result', result);
+      } catch {
+        emit('error', { message: 'The rehearsal connection was interrupted.' });
+      } finally {
+        if (!cancelled) controller.close();
+      }
+    },
+    cancel() { cancelled = true; },
+  });
+  return new Response(stream, { headers: {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-store, no-transform',
+    'X-Accel-Buffering': 'no',
+  } });
 }
 
 interface RehearsalRequestBody {
@@ -166,7 +195,11 @@ export async function POST(req: NextRequest) {
   }
   const ai = getGeminiClient();
   if (!ai) {
-    return NextResponse.json({ result: createGuidedFallback(body), source: 'guided' });
+    const result = { result: createGuidedFallback(body), source: 'guided' };
+    if (req.headers.get('accept')?.includes('text/event-stream')) {
+      return eventResponse(async (emit) => { emit('phase', { message: 'AI is unavailable. Preparing guided practice.' }); return result; });
+    }
+    return NextResponse.json(result);
   }
 
   const systemInstruction = `You are SirenZero, a calm, authoritative, practical disaster preparedness coach inspired by Malaysia's MySiren emergency warning system.
@@ -238,11 +271,14 @@ ${userDecision ? `FINAL USER DECISION: "${userDecision}"` : ''}
 Generate the personalized Preparedness Gap Report & Household Action Plan based specifically on the decisions made during this rehearsal and the household profile. Refer to simulated locations only as exercise placeholders; recommend checking official information for actual shelters and routes.`;
   }
 
+  const run = async (emit: StreamEmitter) => {
   // Only models compatible with this text and structured-output workflow belong here.
   const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'] as const;
 
   for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
     const model = modelsToTry[attempt];
+    emit('phase', { message: attempt === 0 ? 'Connecting to the rehearsal guide.' : 'Trying another available model.', attempt: attempt + 1 });
+    emit('preview', { text: '' });
     try {
       const config: {
         systemInstruction: string;
@@ -254,16 +290,27 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
         systemInstruction,
         responseMimeType: 'application/json',
         responseSchema: schema,
-        abortSignal: AbortSignal.timeout(12000),
+        abortSignal: AbortSignal.any([req.signal, AbortSignal.timeout(12000)]),
       };
 
-      const response = await ai.models.generateContent({
+      const response = await ai.models.generateContentStream({
         model,
         contents: prompt,
         config,
       });
 
-      const rawText = response.text?.trim();
+      let rawText = '';
+      let previousPreview = '';
+      let receiving = false;
+      for await (const chunk of response) {
+        const text = chunk.text ?? '';
+        if (!text) continue;
+        if (!receiving) { emit('phase', { message: 'Receiving the scenario response.' }); receiving = true; }
+        rawText += text;
+        const preview = partialJsonString(rawText, action === 'report' ? 'readinessSummary' : 'narrative');
+        if (preview && preview !== previousPreview) { emit('preview', { text: preview }); previousPreview = preview; }
+      }
+      rawText = rawText.trim();
       if (!rawText) throw new Error('Empty model response');
 
       const parsed = JSON.parse(rawText);
@@ -271,8 +318,9 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
         ? typeof parsed?.readinessSummary === 'string' && Array.isArray(parsed.strengths) && Array.isArray(parsed.gaps) && Array.isArray(parsed.householdChecklist)
         : typeof parsed?.narrative === 'string' && Array.isArray(parsed.choices) && parsed.choices.length > 0 && parsed.choices.every((choice: unknown) => typeof choice === 'object' && choice !== null && typeof (choice as { label?: unknown }).label === 'string') && parsed.sceneDirective && typeof parsed.sceneDirective === 'object';
       if (!valid) throw new Error('Invalid model response');
-      return NextResponse.json({ result: parsed, source: 'ai' });
+      return { result: parsed, source: 'ai' };
     } catch (err) {
+      if (req.signal.aborted) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       const statusMatch = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
       console.error('Rehearsal model request failed', {
@@ -299,5 +347,11 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
     }
   }
 
-  return NextResponse.json({ result: createGuidedFallback(body), source: 'guided' });
+  emit('preview', { text: '' });
+  emit('phase', { message: 'AI is unavailable. Preparing guided practice.' });
+  return { result: createGuidedFallback(body), source: 'guided' };
+  };
+
+  if (req.headers.get('accept')?.includes('text/event-stream')) return eventResponse(run);
+  return NextResponse.json(await run(() => {}));
 }
