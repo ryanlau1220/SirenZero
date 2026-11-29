@@ -48,14 +48,14 @@ export default function ShelterInspector({
         </div>
 
         <p className="text-xs text-slate-500 mt-0.5">
-          {environment.region} · A warning is only useful if you&apos;re ready.
+          {environment.region} · Rehearse a flood, then prepare your household.
         </p>
 
         {/* Unboxed inline geospatial metrics */}
         <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 font-mono tabular-nums">
           <span>{environment.buildings.length} buildings</span>
           <span aria-hidden="true" className="text-slate-300">·</span>
-          <span>{environment.reliefCentres.length} PPS shelters</span>
+          <span>{environment.reliefCentres.length} simulated shelters</span>
           {disasterState.floodDepth > 0 && (
             <>
               <span aria-hidden="true" className="text-slate-300">·</span>
@@ -84,10 +84,10 @@ export default function ShelterInspector({
           <div className="flex items-start justify-between gap-2">
             <div>
               <div className="text-xs text-emerald-700 font-medium">
-                {selectedShelter.shelterType}
+                Simulated shelter · not verified
               </div>
               <h2 className="text-sm font-semibold text-slate-900 leading-snug">
-                {selectedShelter.name}
+                {selectedShelter.name.replace(/\s*\(PPS\)/gi, '')}
               </h2>
             </div>
             <button
@@ -100,25 +100,14 @@ export default function ShelterInspector({
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 text-xs border-y border-slate-100 py-2">
+          <div className="text-xs border-y border-slate-100 py-2">
             <div>
-              <div className="text-slate-500">Distance</div>
+              <div className="text-slate-500">Simulated route distance</div>
               <div className="font-mono font-medium text-slate-900 tabular-nums">
                 {activeRoute.distanceMeters}m
               </div>
             </div>
-            <div>
-              <div className="text-slate-500">Elevation</div>
-              <div className="font-mono font-medium text-slate-900 tabular-nums">
-                +{selectedShelter.elevation.toFixed(1)}m
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-500">Capacity</div>
-              <div className="font-mono font-medium text-slate-900 tabular-nums">
-                {selectedShelter.capacity}
-              </div>
-            </div>
+            <p className="text-slate-500 mt-1">Location, availability and route are not verified for emergencies.</p>
           </div>
 
           {/* Explicit status with icon + text (never hue-only) */}
@@ -137,9 +126,9 @@ export default function ShelterInspector({
               <>
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <span className="font-semibold text-emerald-800">Passable route: </span>
+                  <span className="font-semibold text-emerald-800">No simulated disruption: </span>
                   <span className="text-slate-600">
-                    ~{activeRoute.estimatedMinutesWalk} min walk · ~{activeRoute.estimatedMinutesDrive} min drive
+                    Actual route conditions are unknown.
                   </span>
                 </div>
               </>

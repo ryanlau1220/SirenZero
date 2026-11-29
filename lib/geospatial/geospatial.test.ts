@@ -44,7 +44,7 @@ test('polygonArea computes accurate square-meter footprint', () => {
 
 test('parseOverpassToEnvironment extracts buildings, roads, waterways, and relief centres', () => {
   const origin = { lat: 3.0257, lon: 101.5391 };
-  const mockOverpass = {
+  const mockOverpass: import('./osmParser').OverpassResponse = {
     elements: [
       {
         type: 'way',

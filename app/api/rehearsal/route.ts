@@ -27,7 +27,7 @@ interface RehearsalRequestBody {
     homeLabel: string;
     waterways: string[];
     majorRoads: string[];
-    reliefCentres: Array<{ id: string; name: string; elevation: number; capacity: number }>;
+    reliefCentres: Array<{ id: string; name: string }>;
     exposedBuildings: number;
     floodedRoads: number;
     nearestRouteSummary: string;
@@ -48,7 +48,7 @@ const STEP_RESPONSE_SCHEMA = {
     },
     sirenTitle: {
       type: Type.STRING,
-      description: 'Short MySiren-inspired alert headline grounded in this neighbourhood (max 10 words).',
+      description: 'Short simulated alert headline (max 10 words).',
     },
     critique: {
       type: Type.STRING,
@@ -63,7 +63,7 @@ const STEP_RESPONSE_SCHEMA = {
     narrative: {
       type: Type.STRING,
       description:
-        'Concise, realistic present-tense scenario prompt (2-3 sentences) naming actual roads, rivers, or relief centres from the context and posing an immediate decision.',
+        'Concise hypothetical scenario prompt (2-3 sentences) using supplied place names and posing an immediate decision.',
     },
     choices: {
       type: Type.ARRAY,
@@ -178,9 +178,13 @@ export async function POST(req: NextRequest) {
   const systemInstruction = `You are SirenZero, a calm, authoritative, practical disaster preparedness coach inspired by Malaysia's MySiren emergency warning system.
 Your job is to guide residents through realistic hypothetical disaster rehearsals grounded in THEIR exact reconstructed neighbourhood so they bridge the gap between hearing a warning and acting safely.
 Rules:
-- Always reference the actual street names, river/canal names, and PPS relief centre names provided in the neighbourhood context.
+- This is a hypothetical exercise, never an official MySiren alert. Roads and waterways may be mapped or illustrated; all conditions are imagined.
+- The suggested shelter locations are simulation placeholders, not verified or operational PPS. Never claim they are official, open, safe, higher ground, or reachable. Do not invent capacities or elevations.
+- Reference supplied place names only when useful, and describe road closures, flooding and route status as simulated. Never invent additional local facts.
+- The consequence must describe only changes represented by sceneDirective (flood depth, rain, blocked road or highlighted shelter). Tie critique and report findings to actual user decisions and household details; do not invent choices.
+- Discuss possible risks and trade-offs, not definitive outcomes. Never claim a choice saved anyone, that a route is safe, or that rescue will arrive. Do not invent what the household did or possessed.
 - Challenge assumptions constructively (e.g., driving into ankle-deep moving floodwater, delaying evacuation to pack non-essentials, forgetting elderly mobility or power/comms outages, or assuming the closest road is passable).
-- Keep language crisp, clear, and grounded in Malaysian/regional emergency preparedness best practices (NADMA, JPS, MySiren, PPS).
+- Keep language crisp and focus on established general preparedness practices. Do not claim guidance was verified against an authority.
 - Never claim this is a live real-time emergency prediction or certified navigation tool; keep tone focused on rehearsal and readiness.`;
 
   const contextBlock = `
@@ -189,7 +193,7 @@ NEIGHBOURHOOD CONTEXT:
 - Starting Point: ${locationContext.homeLabel}
 - Waterways: ${locationContext.waterways.join(', ') || 'Local drainage network'}
 - Major Roads: ${locationContext.majorRoads.join(', ')}
-- Relief Centres (PPS): ${locationContext.reliefCentres.map((s) => `${s.name} [id=${s.id}, elev=${s.elevation}m, cap=${s.capacity}]`).join('; ')}
+- Simulated shelter placeholders (not verified PPS): ${locationContext.reliefCentres.map((s) => `${s.name} [id=${s.id}]`).join('; ') || 'none'}
 - Current 3D Simulation State: floodDepth=${disasterState.floodDepth}m, blockedRoads=${disasterState.blockages.map((b) => b.roadName).join(', ') || 'none'}, exposedBuildings=${locationContext.exposedBuildings}, floodedRoads=${locationContext.floodedRoads}
 - Route Status: ${locationContext.nearestRouteSummary}
 
@@ -215,8 +219,8 @@ SCENARIO THEME: ${scenarioTheme}
 
   if (action === 'start') {
     prompt = `${contextBlock}
-Initiate Turn 1 of a 3-turn MySiren-inspired disaster rehearsal for this neighbourhood.
-Set an authentic initial emergency warning (e.g., rapid river surge or monsoon alert), set floodDepth to around 0.65m–0.95m (or block 1 road if road disruption), highlight the best initial relief centre id, and present 3 nuanced realistic choices for the resident's first response. Set critique and consequence to empty strings on Turn 1.`;
+Initiate Turn 1 of a 3-turn hypothetical disaster rehearsal for this neighbourhood.
+Set a clearly simulated initial warning, set floodDepth to around 0.65m–0.95m (or block 1 road if road disruption), optionally highlight a simulated shelter id, and present 3 nuanced choices for the resident's first response. Set critique and consequence to empty strings on Turn 1.`;
   } else if (action === 'respond') {
     const nextTurnNum = history.filter((h) => h.role === 'agent').length + 1;
     prompt = `${contextBlock}
@@ -227,7 +231,7 @@ LATEST USER DECISION:
 "${userDecision ?? ''}"
 
 Respond as Turn ${nextTurnNum} of 3:
-1. Directly critique the user's decision with specific local awareness (what worked, what risk they underestimated given their household profile and actual road/water conditions).
+1. Directly critique the user's decision based on their household profile and the simulated road and water conditions.
 2. Escalate the hypothetical scenario realistically (e.g. water rising further to 1.25m–1.85m, or a named arterial road becoming blocked/congested, or shelter access changing).
 3. Provide 3 new nuanced choices for the next immediate action.`;
   } else {
@@ -237,10 +241,10 @@ COMPLETE REHEARSAL TRANSCRIPT:
 ${transcript}
 ${userDecision ? `FINAL USER DECISION: "${userDecision}"` : ''}
 
-Generate the personalized Preparedness Gap Report & Household Action Plan based specifically on the decisions made during this rehearsal, the household profile, and this neighbourhood's actual streets and PPS relief centres.`;
+Generate the personalized Preparedness Gap Report & Household Action Plan based specifically on the decisions made during this rehearsal and the household profile. Refer to simulated locations only as exercise placeholders; recommend checking official information for actual shelters and routes.`;
   }
 
-  const modelsToTry = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  const modelsToTry = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'] as const;
   let lastError: unknown = null;
 
   for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
@@ -251,14 +255,13 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
         responseMimeType: string;
         responseSchema: object;
         thinkingConfig?: { thinkingLevel: ThinkingLevel };
+        abortSignal: AbortSignal;
       } = {
         systemInstruction,
         responseMimeType: 'application/json',
         responseSchema: schema,
+        abortSignal: AbortSignal.timeout(25000),
       };
-      if (model === 'gemini-4-hydrogen') {
-        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      }
 
       const response = await ai.models.generateContent({
         model,
@@ -285,7 +288,9 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
         msg.includes('high demand') ||
         msg.includes('overloaded');
 
-      if (isTransient && attempt < modelsToTry.length - 1) {
+      const unavailableModel = msg.includes('404') || msg.includes('NOT_FOUND') || msg.includes('not supported');
+      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      if ((isTransient || unavailableModel || timedOut || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) && attempt < modelsToTry.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, 650 * (attempt + 1)));
         continue;
       }

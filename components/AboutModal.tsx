@@ -50,7 +50,7 @@ export default function AboutModal({ open, onClose }: AboutModalProps) {
                 01. Real-World 3D Environment Reconstruction
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Transforms OpenStreetMap building footprints, road networks, rivers, drainage canals, and disaster relief centres (PPS) into a minimalist interactive 3D landscape.
+                Illustrates neighbourhoods using OpenStreetMap data or curated examples. Buildings, heights, terrain and shelter locations may be estimated or simulated.
               </p>
             </div>
             <div>
@@ -66,7 +66,7 @@ export default function AboutModal({ open, onClose }: AboutModalProps) {
           <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-start gap-2.5 text-xs text-slate-700">
             <ShieldAlert className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" aria-hidden="true" />
             <p>
-              <strong>Preparedness Rehearsal Only:</strong> SirenZero is an educational disaster rehearsal and simulation platform. It is not a real-time disaster prediction engine or certified emergency navigation system. During real emergencies, follow official NADMA, JPS, PDRM, and MySiren directives.
+              <strong>Preparedness Rehearsal Only:</strong> Shelters, routes and flood conditions are simulated and are not verified for emergencies. This is not a live warning, flood prediction or navigation system. Follow official directives during real emergencies.
             </p>
           </div>
         </div>

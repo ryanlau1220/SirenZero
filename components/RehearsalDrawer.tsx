@@ -99,10 +99,10 @@ export default function RehearsalDrawer({
   const buildLocationContext = () => {
     const primaryRoute = allRoutes[0];
     const nearestRouteSummary = primaryRoute
-      ? `Nearest shelter ${primaryRoute.shelterName}: ${primaryRoute.distanceMeters}m (${
+      ? `Simulated route to ${primaryRoute.shelterName.replace(/\s*\(PPS\)/gi, '')}: ${primaryRoute.distanceMeters}m (${
           primaryRoute.compromised
             ? `COMPROMISED — ${primaryRoute.warningReason || 'flooded/blocked'}`
-            : `passable, ~${primaryRoute.estimatedMinutesWalk} min walk`
+            : 'no simulated disruption detected; real accessibility unknown'
         })`
       : 'No mapped relief routes yet.';
 
@@ -117,9 +117,7 @@ export default function RehearsalDrawer({
         .map((r) => r.name),
       reliefCentres: environment.reliefCentres.map((s) => ({
         id: s.id,
-        name: s.name,
-        elevation: s.elevation,
-        capacity: s.capacity,
+        name: s.name.replace(/\s*\(PPS\)/gi, ''),
       })),
       exposedBuildings,
       floodedRoads,
@@ -206,7 +204,9 @@ export default function RehearsalDrawer({
         const result = (await callRehearsalApi('report', nextHistory, clean)) as RehearsalReport;
         setReport({
           ...result,
+          strengths: result.strengths || [],
           gaps: sortPreparednessGaps(result.gaps || []),
+          householdChecklist: result.householdChecklist || [],
         });
         setPhase('report');
       } else {
@@ -231,6 +231,7 @@ export default function RehearsalDrawer({
     } catch (err) {
       // Revert optimistic user turn so user can retry cleanly
       setTurns(turns);
+      setCustomResponse(clean);
       setError(err instanceof Error ? err.message : 'Rehearsal response failed.');
     } finally {
       setLoading(false);
@@ -335,8 +336,8 @@ export default function RehearsalDrawer({
             {phase === 'setup' && (
               <div className="space-y-5">
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  Practice responding to a hypothetical MySiren emergency alert inside{' '}
-                  <span className="font-medium text-slate-900">{environment.name}</span>. Your choices update the 3D scene and reveal hidden preparedness gaps.
+                  Rehearse a hypothetical flood in{' '}
+                  <span className="font-medium text-slate-900">{environment.name}</span>. Make decisions, watch the simulated scene change, and receive a household preparedness report. Shelters and routes are illustrative, not verified.
                 </p>
 
                 {/* Scenario Selector */}
@@ -490,7 +491,7 @@ export default function RehearsalDrawer({
                       <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
                         <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
                           {renderAlertIcon(turn.alertLevel)}
-                          <span>MySiren {turn.alertLevel || 'Alert'}</span>
+                          <span>Simulated {turn.alertLevel || 'Alert'}</span>
                           <span aria-hidden="true" className="text-slate-300">·</span>
                           <span className="font-mono text-[11px] text-slate-500">
                             Turn {turn.stepNumber}/{MAX_TURNS}
@@ -506,10 +507,10 @@ export default function RehearsalDrawer({
                       {/* AI Critique of Previous Decision */}
                       {turn.critique && (
                         <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 text-xs text-slate-800 space-y-1">
-                          <div className="font-semibold text-amber-900">Preparedness critique</div>
+                          <div className="font-semibold text-amber-900">What to reconsider</div>
                           <p className="leading-relaxed">{turn.critique}</p>
                           {turn.consequence && (
-                            <p className="text-slate-600 pt-1 border-t border-amber-200/70">
+                            <p className="text-slate-600 pt-1 border-t border-amber-200/70"><strong>What changed in the scenario: </strong>
                               {turn.consequence}
                             </p>
                           )}
@@ -568,6 +569,7 @@ export default function RehearsalDrawer({
                   <p className="text-xs text-slate-700 leading-relaxed">
                     {report.readinessSummary}
                   </p>
+                  <p className="text-xs text-slate-600">This exercise uses simulated conditions and unverified shelters. Check official guidance for real emergencies.</p>
                 </div>
 
                 {report.strengths.length > 0 && (

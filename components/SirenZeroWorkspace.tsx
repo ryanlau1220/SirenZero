@@ -181,6 +181,13 @@ export default function SirenZeroWorkspace() {
   const handleApplyDirective = useCallback(
     (directive: SceneDirective) => {
       setDisasterState((prev) => applySceneDirective(prev, environment, directive));
+      const road = directive.blockRoadName
+        ? environment.roads.find((r) => r.name.toLowerCase() === directive.blockRoadName!.toLowerCase())
+        : undefined;
+      if (road?.points.length) {
+        const point = road.points[Math.floor(road.points.length / 2)];
+        setFocusPoint({ x: point.x, z: point.z });
+      }
       if (directive.highlightShelterId) {
         const found = environment.reliefCentres.find(
           (s) =>
@@ -270,9 +277,11 @@ export default function SirenZeroWorkspace() {
         />
 
         {!rehearsalOpen && (
-          <p className="hidden lg:block fixed top-[72px] right-4 z-10 px-3 py-1.5 rounded-lg bg-white/90 border border-slate-200/80 text-[11px] text-slate-500 pointer-events-none select-none">
-            Preparedness rehearsal simulation · Not a live emergency warning or navigation system
-          </p>
+          <div className="hidden md:block fixed top-[72px] right-4 z-10 max-w-[300px] px-4 py-3 rounded-xl bg-white/95 border border-slate-200 shadow-sm">
+            <p className="text-sm font-semibold text-slate-900">Rehearse before the alarm</p>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">Make decisions in a hypothetical flood and discover how to prepare your household.</p>
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-500">Simulation only. Shelters and routes are not verified.</p>
+          </div>
         )}
       </main>
 

@@ -56,7 +56,7 @@ export default function TopBar({
           onClick={onFocusShelters}
           className="hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:border-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded-sm"
         >
-          Relief Centres
+          Simulated Shelters
         </button>
         <button
           type="button"

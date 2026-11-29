@@ -215,7 +215,7 @@ export default function BottomControlDock({
               <div className="hidden lg:flex items-center gap-3 text-[11px] text-slate-500">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600 inline-block" aria-hidden="true" />
-                  Relief centre
+                  Simulated shelter
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-xs bg-fuchsia-500 inline-block" aria-hidden="true" />

@@ -113,7 +113,7 @@ export default function LocationModal({
               Reconstruct Real-World Environment
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Search any real neighbourhood to generate its 3D buildings, roads, rivers, and relief centres.
+              Search for a neighbourhood to illustrate its mapped buildings, roads and waterways. Shelters are simulated and unverified.
             </p>
           </div>
           <button
@@ -253,7 +253,7 @@ export default function LocationModal({
                         {loc.summary}
                       </p>
                       <div className="text-[11px] font-mono text-slate-500 pl-6 tabular-nums">
-                        {loc.buildings.length} buildings · {loc.roads.length} roads · {loc.reliefCentres.length} PPS relief centres
+                        {loc.buildings.length} illustrative buildings · {loc.roads.length} roads · {loc.reliefCentres.length} simulated shelters
                       </div>
                     </div>
                     <span className="text-xs font-medium text-emerald-700 shrink-0 mt-0.5">
