@@ -1,0 +1,8 @@
+{
+  "name": "SirenZero",
+  "description": "AI-powered, location-aware disaster preparedness and 3D neighbourhood rehearsal platform. A warning is only useful if you're ready.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

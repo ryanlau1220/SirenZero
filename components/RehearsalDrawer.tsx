@@ -1,0 +1,700 @@
+'use client';
+
+import { useRef, useState } from 'react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  ClipboardCopy,
+  Info,
+  Loader2,
+  RotateCcw,
+  Send,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { sortPreparednessGaps } from '@/lib/rehearsal/engine';
+import type {
+  AlertLevel,
+  DisasterState,
+  GeoEnvironment,
+  HouseholdProfile,
+  RehearsalReport,
+  RehearsalTurn,
+  RouteEvaluation,
+  SceneDirective,
+} from '@/lib/geospatial/types';
+
+interface RehearsalDrawerProps {
+  open: boolean;
+  environment: GeoEnvironment;
+  disasterState: DisasterState;
+  exposedBuildings: number;
+  floodedRoads: number;
+  allRoutes: RouteEvaluation[];
+  onClose: () => void;
+  onApplyDirective: (directive: SceneDirective) => void;
+  onResetScene: () => void;
+}
+
+const SCENARIO_THEMES = [
+  {
+    id: 'monsoon_flash_flood',
+    title: 'MySiren Level 3 — Rapid Monsoon Flash Flood',
+    summary: 'Heavy continuous rain causes local drainage and river banks to overflow within 45 minutes.',
+  },
+  {
+    id: 'road_disruption',
+    title: 'Evacuation Bottleneck & Road Blockage',
+    summary: 'Rising water and stalled vehicles block the main arterial exit while residents attempt to evacuate.',
+  },
+  {
+    id: 'night_surge',
+    title: 'Late-Night River Surge & Power Cut',
+    summary: 'MySiren alert sounds at 11:30 PM with rapid water rise, low visibility, and congested shelter access.',
+  },
+];
+
+const MAX_TURNS = 3;
+
+function renderAlertIcon(level: AlertLevel | undefined) {
+  if (level === 'Danger') {
+    return <AlertOctagon className="w-4 h-4 text-red-700 shrink-0" aria-hidden="true" />;
+  }
+  if (level === 'Warning') {
+    return <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />;
+  }
+  return <Info className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />;
+}
+
+export default function RehearsalDrawer({
+  open,
+  environment,
+  disasterState,
+  exposedBuildings,
+  floodedRoads,
+  allRoutes,
+  onClose,
+  onApplyDirective,
+  onResetScene,
+}: RehearsalDrawerProps) {
+  const [phase, setPhase] = useState<'setup' | 'active' | 'report'>('setup');
+  const [profile, setProfile] = useState<HouseholdProfile>({
+    householdSize: 3,
+    hasElderlyOrChildren: true,
+    transportMode: 'car',
+    hasEmergencyKit: false,
+  });
+  const [scenarioTheme, setScenarioTheme] = useState(SCENARIO_THEMES[0].title);
+  const [turns, setTurns] = useState<RehearsalTurn[]>([]);
+  const [customResponse, setCustomResponse] = useState('');
+  const [report, setReport] = useState<RehearsalReport | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const turnSeqRef = useRef(0);
+
+  const buildLocationContext = () => {
+    const primaryRoute = allRoutes[0];
+    const nearestRouteSummary = primaryRoute
+      ? `Nearest shelter ${primaryRoute.shelterName}: ${primaryRoute.distanceMeters}m (${
+          primaryRoute.compromised
+            ? `COMPROMISED — ${primaryRoute.warningReason || 'flooded/blocked'}`
+            : `passable, ~${primaryRoute.estimatedMinutesWalk} min walk`
+        })`
+      : 'No mapped relief routes yet.';
+
+    return {
+      name: environment.name,
+      region: environment.region,
+      homeLabel: environment.homeLabel,
+      waterways: environment.waterways.map((w) => w.name),
+      majorRoads: environment.roads
+        .filter((r) => r.roadClass === 'primary' || r.roadClass === 'secondary')
+        .slice(0, 8)
+        .map((r) => r.name),
+      reliefCentres: environment.reliefCentres.map((s) => ({
+        id: s.id,
+        name: s.name,
+        elevation: s.elevation,
+        capacity: s.capacity,
+      })),
+      exposedBuildings,
+      floodedRoads,
+      nearestRouteSummary,
+    };
+  };
+
+  const callRehearsalApi = async (
+    action: 'start' | 'respond' | 'report',
+    history: RehearsalTurn[],
+    userDecision?: string
+  ) => {
+    const res = await fetch('/api/rehearsal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action,
+        locationContext: buildLocationContext(),
+        disasterState,
+        profile,
+        scenarioTheme,
+        history,
+        userDecision,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.result) {
+      throw new Error(data.error || 'Could not reach SirenZero AI rehearsal agent.');
+    }
+    return data.result;
+  };
+
+  const handleStartRehearsal = async () => {
+    setError(null);
+    setLoading(true);
+    setReport(null);
+    try {
+      const step = await callRehearsalApi('start', []);
+      const firstTurn: RehearsalTurn = {
+        id: `agent-1-${++turnSeqRef.current}`,
+        stepNumber: 1,
+        role: 'agent',
+        alertLevel: (step.alertLevel as AlertLevel) || 'Warning',
+        sirenTitle: step.sirenTitle,
+        narrative: step.narrative,
+        critique: step.critique || undefined,
+        consequence: step.consequence || undefined,
+        choices: step.choices || [],
+        sceneDirective: step.sceneDirective,
+      };
+      setTurns([firstTurn]);
+      setPhase('active');
+      if (step.sceneDirective) {
+        onApplyDirective(step.sceneDirective);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start rehearsal.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSubmitDecision = async (decisionText: string) => {
+    const clean = decisionText.trim();
+    if (!clean || loading) return;
+
+    setError(null);
+    const completedAgentTurns = turns.filter((t) => t.role === 'agent').length;
+    const userTurn: RehearsalTurn = {
+      id: `user-${completedAgentTurns}-${++turnSeqRef.current}`,
+      stepNumber: completedAgentTurns,
+      role: 'user',
+      narrative: clean,
+      selectedChoiceLabel: clean,
+    };
+
+    const nextHistory = [...turns, userTurn];
+    setTurns(nextHistory);
+    setCustomResponse('');
+    setLoading(true);
+
+    try {
+      if (completedAgentTurns >= MAX_TURNS) {
+        const result = (await callRehearsalApi('report', nextHistory, clean)) as RehearsalReport;
+        setReport({
+          ...result,
+          gaps: sortPreparednessGaps(result.gaps || []),
+        });
+        setPhase('report');
+      } else {
+        const step = await callRehearsalApi('respond', nextHistory, clean);
+        const agentTurn: RehearsalTurn = {
+          id: `agent-${completedAgentTurns + 1}-${++turnSeqRef.current}`,
+          stepNumber: completedAgentTurns + 1,
+          role: 'agent',
+          alertLevel: (step.alertLevel as AlertLevel) || 'Warning',
+          sirenTitle: step.sirenTitle,
+          narrative: step.narrative,
+          critique: step.critique || undefined,
+          consequence: step.consequence || undefined,
+          choices: step.choices || [],
+          sceneDirective: step.sceneDirective,
+        };
+        setTurns([...nextHistory, agentTurn]);
+        if (step.sceneDirective) {
+          onApplyDirective(step.sceneDirective);
+        }
+      }
+    } catch (err) {
+      // Revert optimistic user turn so user can retry cleanly
+      setTurns(turns);
+      setError(err instanceof Error ? err.message : 'Rehearsal response failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRestart = () => {
+    setPhase('setup');
+    setTurns([]);
+    setReport(null);
+    setError(null);
+    setCustomResponse('');
+    onResetScene();
+  };
+
+  const handleCopyChecklist = async () => {
+    if (!report) return;
+    const text = [
+      `SirenZero Household Preparedness Plan — ${environment.name}, ${environment.region}`,
+      '',
+      `Summary: ${report.readinessSummary}`,
+      '',
+      'Preparedness Gaps to Address:',
+      ...report.gaps.map((g) => `- [${g.severity} · ${g.category}] ${g.finding} -> Action: ${g.actionItem}`),
+      '',
+      'Household Checklist:',
+      ...report.householdChecklist.map((item) => `[ ] ${item}`),
+    ].join('\n');
+
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2200);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  const latestAgentTurn = [...turns].reverse().find((t) => t.role === 'agent');
+  const currentStep = turns.filter((t) => t.role === 'agent').length;
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.aside
+          initial={{ x: 420, opacity: 0.9 }}
+          animate={{ x: 0, opacity: 1 }}
+          exit={{ x: 420, opacity: 0.9 }}
+          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          aria-label="AI Disaster Rehearsal"
+          data-testid="rehearsal-drawer"
+          className="fixed top-14 right-0 bottom-0 z-30 w-full sm:w-[420px] bg-white border-l border-slate-200 shadow-xl flex flex-col"
+        >
+          {/* Drawer Header */}
+          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
+            <div>
+              <h2
+                className="text-sm font-semibold text-slate-900"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                AI Disaster Rehearsal
+              </h2>
+              <p className="text-xs text-slate-500">
+                {environment.name} · {phase === 'setup' ? 'Household setup' : phase === 'active' ? `Step ${currentStep} of ${MAX_TURNS}` : 'Preparedness report'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1">
+              {phase !== 'setup' && (
+                <button
+                  type="button"
+                  onClick={handleRestart}
+                  aria-label="Restart rehearsal"
+                  className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close rehearsal drawer"
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Drawer Body */}
+          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+            {error && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 space-y-1.5"
+              >
+                <div className="font-semibold">Rehearsal connection issue</div>
+                <p>{error}</p>
+              </div>
+            )}
+
+            {/* PHASE 1: HOUSEHOLD SETUP */}
+            {phase === 'setup' && (
+              <div className="space-y-5">
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Practice responding to a hypothetical MySiren emergency alert inside{' '}
+                  <span className="font-medium text-slate-900">{environment.name}</span>. Your choices update the 3D scene and reveal hidden preparedness gaps.
+                </p>
+
+                {/* Scenario Selector */}
+                <fieldset className="space-y-2">
+                  <legend className="text-xs font-semibold text-slate-900">
+                    01. Rehearsal Scenario
+                  </legend>
+                  <div className="space-y-2">
+                    {SCENARIO_THEMES.map((item) => {
+                      const active = scenarioTheme === item.title;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setScenarioTheme(item.title)}
+                          aria-pressed={active}
+                          className={`w-full text-left p-3 rounded-lg border transition-colors cursor-pointer ${
+                            active
+                              ? 'border-emerald-600 bg-emerald-50/50'
+                              : 'border-slate-200 bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold text-slate-900">
+                            {item.title}
+                          </div>
+                          <div className="text-xs text-slate-600 mt-0.5 leading-snug">
+                            {item.summary}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+
+                {/* Household Context */}
+                <div className="space-y-3 pt-1 border-t border-slate-100">
+                  <div className="text-xs font-semibold text-slate-900">
+                    02. Your Household Context
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="household-size" className="text-xs text-slate-700">
+                      Household members
+                    </label>
+                    <select
+                      id="household-size"
+                      value={profile.householdSize}
+                      onChange={(e) =>
+                        setProfile((p) => ({ ...p, householdSize: Number(e.target.value) }))
+                      }
+                      className="text-xs border border-slate-300 rounded-md px-2.5 py-1.5 bg-white text-slate-900"
+                    >
+                      {[1, 2, 3, 4, 5, 6].map((n) => (
+                        <option key={n} value={n}>
+                          {n} {n === 1 ? 'person' : 'people'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-slate-700">Primary transport</span>
+                    <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-md">
+                      {(['car', 'motorcycle', 'on_foot'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setProfile((p) => ({ ...p, transportMode: mode }))}
+                          aria-pressed={profile.transportMode === mode}
+                          className={`px-2 py-1 text-xs font-medium rounded cursor-pointer whitespace-nowrap ${
+                            profile.transportMode === mode
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {mode === 'car' ? 'Car' : mode === 'motorcycle' ? 'Bike' : 'On foot'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
+                    <span className="text-xs text-slate-700">
+                      Includes elderly relatives or young children
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={profile.hasElderlyOrChildren}
+                      onChange={(e) =>
+                        setProfile((p) => ({ ...p, hasElderlyOrChildren: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-emerald-600 rounded"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
+                    <span className="text-xs text-slate-700">
+                      Emergency grab-bag & documents packed ready
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={profile.hasEmergencyKit}
+                      onChange={(e) =>
+                        setProfile((p) => ({ ...p, hasEmergencyKit: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-emerald-600 rounded"
+                    />
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleStartRehearsal}
+                  className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>Generating local scenario...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Begin Rehearsal</span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* PHASE 2: ACTIVE MULTI-TURN REHEARSAL */}
+            {phase === 'active' && (
+              <div className="space-y-4">
+                {turns.map((turn) => {
+                  if (turn.role === 'user') {
+                    return (
+                      <div
+                        key={turn.id}
+                        className="ml-6 p-3 rounded-lg bg-slate-900 text-white text-xs leading-relaxed"
+                      >
+                        <div className="text-[11px] text-slate-400 mb-0.5">Your decision</div>
+                        <div>{turn.selectedChoiceLabel || turn.narrative}</div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={turn.id} className="space-y-2.5">
+                      {/* MySiren Alert Header */}
+                      <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                          {renderAlertIcon(turn.alertLevel)}
+                          <span>MySiren {turn.alertLevel || 'Alert'}</span>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            Turn {turn.stepNumber}/{MAX_TURNS}
+                          </span>
+                        </div>
+                        {turn.sirenTitle && (
+                          <div className="text-sm font-semibold text-slate-900">
+                            {turn.sirenTitle}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* AI Critique of Previous Decision */}
+                      {turn.critique && (
+                        <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 text-xs text-slate-800 space-y-1">
+                          <div className="font-semibold text-amber-900">Preparedness critique</div>
+                          <p className="leading-relaxed">{turn.critique}</p>
+                          {turn.consequence && (
+                            <p className="text-slate-600 pt-1 border-t border-amber-200/70">
+                              {turn.consequence}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Scenario Narrative */}
+                      <p className="text-sm text-slate-800 leading-relaxed">{turn.narrative}</p>
+                    </div>
+                  );
+                })}
+
+                {/* Active Decision Choices */}
+                {!loading && latestAgentTurn?.choices && latestAgentTurn.choices.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-slate-100">
+                    <div className="text-xs font-medium text-slate-500">
+                      Choose your response or type your own action:
+                    </div>
+                    {latestAgentTurn.choices.map((choice) => (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        onClick={() => handleSubmitDecision(choice.label)}
+                        className="w-full text-left p-3 rounded-lg border border-slate-200 hover:border-emerald-600 hover:bg-emerald-50/40 transition-colors cursor-pointer space-y-0.5"
+                      >
+                        <div className="text-xs font-semibold text-slate-900">
+                          {choice.label}
+                        </div>
+                        <div className="text-xs text-slate-500">{choice.detail}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {loading && (
+                  <div className="flex items-center gap-2 py-3 text-xs text-slate-600">
+                    <Loader2 className="w-4 h-4 animate-spin text-emerald-600" aria-hidden="true" />
+                    <span>
+                      {currentStep >= MAX_TURNS
+                        ? 'Analyzing your preparedness gaps...'
+                        : 'Evaluating your decision & updating 3D scene...'}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* PHASE 3: PREPAREDNESS GAP REPORT */}
+            {phase === 'report' && report && (
+              <div className="space-y-5" data-testid="rehearsal-report">
+                <div className="p-3.5 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-1.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                    <span>Preparedness Debrief Complete</span>
+                  </div>
+                  <p className="text-xs text-slate-700 leading-relaxed">
+                    {report.readinessSummary}
+                  </p>
+                </div>
+
+                {report.strengths.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h3 className="text-xs font-semibold text-slate-900">
+                      What Worked Well
+                    </h3>
+                    <ul className="space-y-1 text-xs text-slate-600 list-disc pl-4">
+                      {report.strengths.map((s, idx) => (
+                        <li key={idx} className="leading-relaxed">
+                          {s}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    Identified Preparedness Gaps
+                  </h3>
+                  <div className="space-y-2.5">
+                    {report.gaps.map((gap, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 rounded-lg border border-slate-200 bg-white space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-900">{gap.category}</span>
+                          <span
+                            className={`font-medium ${
+                              gap.severity === 'High'
+                                ? 'text-red-700'
+                                : gap.severity === 'Medium'
+                                ? 'text-amber-700'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {gap.severity} priority
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-700 leading-snug">{gap.finding}</p>
+                        <p className="text-xs text-emerald-800 pt-1">
+                          Next step: {gap.actionItem}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-slate-900">
+                      Personal Household Checklist
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={handleCopyChecklist}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                    >
+                      {copied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <ClipboardCopy className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copy Plan</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <ul className="space-y-1.5 text-xs text-slate-700">
+                    {report.householdChecklist.map((item, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span className="font-mono text-slate-400">0{idx + 1}.</span>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleRestart}
+                  className="w-full py-2 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-medium cursor-pointer"
+                >
+                  Run Another Scenario
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Custom Action Composer during Active Rehearsal */}
+          {phase === 'active' && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSubmitDecision(customResponse);
+              }}
+              className="p-3.5 border-t border-slate-200 bg-slate-50 flex items-center gap-2 shrink-0"
+            >
+              <label htmlFor="custom-decision-input" className="sr-only">
+                Describe your own evacuation decision
+              </label>
+              <input
+                id="custom-decision-input"
+                type="text"
+                value={customResponse}
+                onChange={(e) => setCustomResponse(e.target.value)}
+                disabled={loading}
+                placeholder="Or describe your own decision..."
+                className="flex-1 px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 text-slate-900 placeholder:text-slate-400"
+              />
+              <button
+                type="submit"
+                disabled={loading || customResponse.trim().length < 2}
+                aria-label="Send custom decision"
+                className="p-2 rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <Send className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </form>
+          )}
+        </motion.aside>
+      )}
+    </AnimatePresence>
+  );
+}
