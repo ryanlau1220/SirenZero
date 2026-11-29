@@ -1,0 +1,12 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ['build', '-t', 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/sirenzero/sirenzero:$COMMIT_SHA', '.']
+  - name: gcr.io/cloud-builders/docker
+    args: ['push', 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/sirenzero/sirenzero:$COMMIT_SHA']
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args: ['run', 'deploy', 'sirenzero', '--image', 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/sirenzero/sirenzero:$COMMIT_SHA', '--region', 'asia-southeast1', '--project', '$PROJECT_ID', '--quiet']
+images:
+  - 'asia-southeast1-docker.pkg.dev/$PROJECT_ID/sirenzero/sirenzero:$COMMIT_SHA'
+options:
+  logging: CLOUD_LOGGING_ONLY
