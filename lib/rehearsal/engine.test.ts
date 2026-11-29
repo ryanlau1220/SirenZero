@@ -1,12 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CURATED_LOCATIONS } from '../geospatial/presets';
+import { createGuidedFallback } from './guidedFallback';
 import {
   applySceneDirective,
   countExposedBuildings,
   createInitialDisasterState,
   sortPreparednessGaps,
 } from './engine';
+
+test('guided fallback supplies a usable scenario and an explicitly non-AI report', () => {
+  const base = {
+    locationContext: { name: 'Example', majorRoads: ['Example Road'] },
+    profile: { householdSize: 2, hasElderlyOrChildren: true, transportMode: 'car' as const, hasEmergencyKit: false },
+    history: [],
+  };
+  const step = createGuidedFallback({ ...base, action: 'start' });
+  assert.ok('choices' in step && step.choices.length > 0);
+  const report = createGuidedFallback({ ...base, action: 'report' });
+  assert.ok('readinessSummary' in report && report.readinessSummary.includes('not an AI assessment'));
+  assert.ok('gaps' in report && report.gaps.length === 0);
+});
 
 test('applySceneDirective clamps flood depth and blocks named roads', () => {
   const env = CURATED_LOCATIONS[0];

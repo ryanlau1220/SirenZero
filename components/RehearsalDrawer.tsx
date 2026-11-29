@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { sortPreparednessGaps } from '@/lib/rehearsal/engine';
+import { createGuidedFallback } from '@/lib/rehearsal/guidedFallback';
 import type {
   AlertLevel,
   DisasterState,
@@ -93,6 +94,7 @@ export default function RehearsalDrawer({
   const [report, setReport] = useState<RehearsalReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [usedGuidedFallback, setUsedGuidedFallback] = useState(false);
   const [copied, setCopied] = useState(false);
   const turnSeqRef = useRef(0);
 
@@ -130,10 +132,7 @@ export default function RehearsalDrawer({
     history: RehearsalTurn[],
     userDecision?: string
   ) => {
-    const res = await fetch('/api/rehearsal', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const payload = {
         action,
         locationContext: buildLocationContext(),
         disasterState,
@@ -141,13 +140,28 @@ export default function RehearsalDrawer({
         scenarioTheme,
         history,
         userDecision,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.result) {
-      throw new Error(data.error || 'Could not reach SirenZero AI rehearsal agent.');
+    };
+    try {
+      const res = await fetch('/api/rehearsal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(50000),
+      });
+      const data = await res.json();
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        const requestError = new Error(data.error || 'Invalid rehearsal request.');
+        requestError.name = 'InvalidRehearsalRequest';
+        throw requestError;
+      }
+      if (!res.ok || !data.result) throw new Error('Rehearsal service unavailable');
+      if (data.source === 'guided') setUsedGuidedFallback(true);
+      return data.result;
+    } catch (err) {
+      if (err instanceof Error && err.name === 'InvalidRehearsalRequest') throw err;
+      setUsedGuidedFallback(true);
+      return createGuidedFallback(payload);
     }
-    return data.result;
   };
 
   const handleStartRehearsal = async () => {
@@ -244,6 +258,7 @@ export default function RehearsalDrawer({
     setReport(null);
     setError(null);
     setCustomResponse('');
+    setUsedGuidedFallback(false);
     onResetScene();
   };
 
@@ -322,6 +337,11 @@ export default function RehearsalDrawer({
 
           {/* Drawer Body */}
           <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+            {usedGuidedFallback && (
+              <div role="status" className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                AI was unavailable or could not be reached. This rehearsal includes prewritten guidance, which does not assess your decisions. Restart later to try AI again.
+              </div>
+            )}
             {error && (
               <div
                 role="alert"
@@ -587,7 +607,7 @@ export default function RehearsalDrawer({
                   </div>
                 )}
 
-                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                {report.gaps.length > 0 && <div className="space-y-2.5 pt-2 border-t border-slate-100">
                   <h3 className="text-xs font-semibold text-slate-900">
                     Identified Preparedness Gaps
                   </h3>
@@ -618,7 +638,7 @@ export default function RehearsalDrawer({
                       </div>
                     ))}
                   </div>
-                </div>
+                </div>}
 
                 <div className="space-y-2 pt-2 border-t border-slate-100">
                   <div className="flex items-center justify-between">

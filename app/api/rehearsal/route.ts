@@ -1,5 +1,6 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
+import { createGuidedFallback } from '@/lib/rehearsal/guidedFallback';
 import type {
   DisasterState,
   HouseholdProfile,
@@ -152,17 +153,6 @@ const REPORT_RESPONSE_SCHEMA = {
 };
 
 export async function POST(req: NextRequest) {
-  const ai = getGeminiClient();
-  if (!ai) {
-    return NextResponse.json(
-      {
-        error:
-          'Gemini API key is not configured on the server. Please configure GEMINI_API_KEY in Settings > Secrets.',
-      },
-      { status: 503 }
-    );
-  }
-
   let body: RehearsalRequestBody;
   try {
     body = await req.json();
@@ -171,8 +161,12 @@ export async function POST(req: NextRequest) {
   }
 
   const { action, locationContext, disasterState, profile, scenarioTheme, history, userDecision } = body;
-  if (!action || !locationContext || !profile) {
+  if (!['start', 'respond', 'report'].includes(action) || !locationContext || !profile || !disasterState || !Array.isArray(history)) {
     return NextResponse.json({ error: 'Missing required rehearsal context.' }, { status: 400 });
+  }
+  const ai = getGeminiClient();
+  if (!ai) {
+    return NextResponse.json({ result: createGuidedFallback(body), source: 'guided' });
   }
 
   const systemInstruction = `You are SirenZero, a calm, authoritative, practical disaster preparedness coach inspired by Malaysia's MySiren emergency warning system.
@@ -244,8 +238,8 @@ ${userDecision ? `FINAL USER DECISION: "${userDecision}"` : ''}
 Generate the personalized Preparedness Gap Report & Household Action Plan based specifically on the decisions made during this rehearsal and the household profile. Refer to simulated locations only as exercise placeholders; recommend checking official information for actual shelters and routes.`;
   }
 
-  const modelsToTry = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'] as const;
-  let lastError: unknown = null;
+  // Only models compatible with this text and structured-output workflow belong here.
+  const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'] as const;
 
   for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
     const model = modelsToTry[attempt];
@@ -260,7 +254,7 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
         systemInstruction,
         responseMimeType: 'application/json',
         responseSchema: schema,
-        abortSignal: AbortSignal.timeout(25000),
+        abortSignal: AbortSignal.timeout(12000),
       };
 
       const response = await ai.models.generateContent({
@@ -270,17 +264,15 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
       });
 
       const rawText = response.text?.trim();
-      if (!rawText) {
-        return NextResponse.json(
-          { error: 'AI rehearsal agent returned an empty response. Please try again.' },
-          { status: 502 }
-        );
-      }
+      if (!rawText) throw new Error('Empty model response');
 
       const parsed = JSON.parse(rawText);
-      return NextResponse.json({ result: parsed });
+      const valid = action === 'report'
+        ? typeof parsed?.readinessSummary === 'string' && Array.isArray(parsed.strengths) && Array.isArray(parsed.gaps) && Array.isArray(parsed.householdChecklist)
+        : typeof parsed?.narrative === 'string' && Array.isArray(parsed.choices) && parsed.choices.length > 0 && parsed.choices.every((choice: unknown) => typeof choice === 'object' && choice !== null && typeof (choice as { label?: unknown }).label === 'string') && parsed.sceneDirective && typeof parsed.sceneDirective === 'object';
+      if (!valid) throw new Error('Invalid model response');
+      return NextResponse.json({ result: parsed, source: 'ai' });
     } catch (err) {
-      lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
       const statusMatch = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
       console.error('Rehearsal model request failed', {
@@ -299,7 +291,7 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
 
       const unavailableModel = msg.includes('404') || msg.includes('NOT_FOUND') || msg.includes('not supported');
       const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
-      if ((isTransient || unavailableModel || timedOut || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) && attempt < modelsToTry.length - 1) {
+      if ((isTransient || unavailableModel || timedOut || err instanceof TypeError || err instanceof SyntaxError || ['500', '502', '504'].includes(statusMatch?.[1] ?? '') || msg === 'Empty model response' || msg === 'Invalid model response' || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) && attempt < modelsToTry.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, 650 * (attempt + 1)));
         continue;
       }
@@ -307,24 +299,5 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
     }
   }
 
-  const rawMsg = lastError instanceof Error ? lastError.message : 'Unexpected error calling Gemini API.';
-  const status =
-    rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED')
-      ? 429
-      : rawMsg.includes('403') || rawMsg.includes('API_KEY')
-      ? 403
-      : rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE')
-      ? 503
-      : 502;
-
-  const friendlyMessage =
-    status === 403
-      ? 'Gemini API authentication failed. Please check GEMINI_API_KEY in Settings > Secrets.'
-      : status === 429
-      ? 'Gemini API rate limit reached. Please wait a moment and try again.'
-      : status === 503
-      ? 'The AI rehearsal service is momentarily busy due to high demand. Please click Begin Rehearsal again in a few seconds.'
-      : 'Unable to complete the AI rehearsal step right now. Please try again.';
-
-  return NextResponse.json({ error: friendlyMessage }, { status });
+  return NextResponse.json({ result: createGuidedFallback(body), source: 'guided' });
 }
