@@ -282,6 +282,15 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
+      const statusMatch = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+      console.error('Rehearsal model request failed', {
+        model,
+        status: statusMatch?.[1] ?? 'unknown',
+        errorName: err instanceof Error ? err.name : 'unknown',
+        causeCode: err instanceof Error && err.cause && typeof err.cause === 'object' && 'code' in err.cause
+          ? String(err.cause.code).slice(0, 40)
+          : undefined,
+      });
       const isTransient =
         msg.includes('503') ||
         msg.includes('UNAVAILABLE') ||
