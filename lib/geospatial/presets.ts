@@ -1,4 +1,5 @@
-import { distancePointToPolyline, polygonCentroid } from './projection';
+import { distancePointToPolyline, estimateElevationFromWaterwayDistance, polygonCentroid } from './projection';
+import { withJunctionKeys } from './junctions';
 import type {
   BuildingFeature,
   GeoEnvironment,
@@ -74,7 +75,6 @@ interface PresetBlueprint {
     id: string;
     name: string;
     shelterType: string;
-    capacity: number;
     cx: number;
     cz: number;
     w: number;
@@ -98,18 +98,18 @@ interface PresetBlueprint {
 function buildCuratedEnvironment(bp: PresetBlueprint): GeoEnvironment {
   const rand = makeDeterministicRng(bp.seed);
 
+  // Estimated from distance to the mapped waterways, the same model used for live data.
   const elevationAt = (pt: Point2D): number => {
     let minD = Infinity;
     for (const w of bp.waterways) {
       const d = distancePointToPolyline(pt, w.points);
       if (d < minD) minD = d;
     }
-    const base = 0.22 + Math.min(2.85, (minD / 195) * 2.55);
-    const micro = Math.sin(pt.x * 0.014) * 0.14 + Math.cos(pt.z * 0.017) * 0.12;
-    return Number(Math.max(0.2, base + micro).toFixed(2));
+    return estimateElevationFromWaterwayDistance(minD);
   };
 
-  const roads: RoadFeature[] = bp.roads.map((r) => {
+  // Curated roads are drawn as at-grade streets, so line crossings are junctions.
+  const roads: RoadFeature[] = withJunctionKeys(bp.roads).map((r) => {
     const mid = r.points[Math.floor(r.points.length / 2)];
     return {
       ...r,
@@ -120,13 +120,13 @@ function buildCuratedEnvironment(bp: PresetBlueprint): GeoEnvironment {
   const buildings: BuildingFeature[] = [];
   const reliefCentres: ReliefCentre[] = [];
 
-  // 1. Add Relief Centres (vivid green PPS buildings on higher ground)
+  // 1. Add simulated shelter placeholders (example public buildings, not designated PPS)
   for (const spec of bp.reliefSpecs) {
     const footprint = spec.lShape
       ? makeLShapeFootprint(spec.cx, spec.cz, spec.w, spec.d, spec.angle ?? 0)
       : makeRectFootprint(spec.cx, spec.cz, spec.w, spec.d, spec.angle ?? 0);
     const centroid = polygonCentroid(footprint);
-    const elev = Math.max(2.25, elevationAt(centroid) + 0.45);
+    const elev = elevationAt(centroid);
     const buildingId = `bldg-${spec.id}`;
     buildings.push({
       id: buildingId,
@@ -135,8 +135,7 @@ function buildCuratedEnvironment(bp: PresetBlueprint): GeoEnvironment {
       footprint,
       centroid,
       height: spec.height,
-      groundElevation: Number(elev.toFixed(2)),
-      capacity: spec.capacity,
+      groundElevation: elev,
       shelterType: spec.shelterType,
     });
     reliefCentres.push({
@@ -144,9 +143,8 @@ function buildCuratedEnvironment(bp: PresetBlueprint): GeoEnvironment {
       buildingId,
       name: spec.name,
       shelterType: spec.shelterType,
-      capacity: spec.capacity,
       position: centroid,
-      elevation: Number(elev.toFixed(2)),
+      elevation: elev,
     });
   }
 
@@ -233,6 +231,7 @@ function buildCuratedEnvironment(bp: PresetBlueprint): GeoEnvironment {
     roads,
     waterways: bp.waterways,
     reliefCentres,
+    terrain: { source: 'estimated', method: 'waterway-distance' },
     terrainBounds: {
       minX: -280,
       maxX: 280,
@@ -250,7 +249,7 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
     country: 'Malaysia',
     center: { lat: 3.0257, lon: 101.5391 },
     summary:
-      'Low-lying Klang River floodplain neighbourhood in Shah Alam with canal drainage channels, arterial Persiaran Budiman, and higher-ground school and community hall relief centres.',
+      'Low-lying Klang River floodplain neighbourhood in Shah Alam with canal drainage channels, arterial Persiaran Budiman, and nearby schools and a community hall used as simulated shelters.',
     seed: 20211218,
     homePoint: { x: -42, z: 68 },
     homeLabel: 'Terrace Home, Jalan Makmur 25/64',
@@ -412,10 +411,9 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
     ],
     reliefSpecs: [
       {
-        id: 'pps-sk-sri-muda',
-        name: 'SK Taman Sri Muda (PPS)',
-        shelterType: 'Primary School Evacuation Centre',
-        capacity: 650,
+        id: 'shelter-sk-sri-muda',
+        name: 'SK Taman Sri Muda',
+        shelterType: 'School (example public building, not a designated PPS)',
         cx: 175,
         cz: -60,
         w: 44,
@@ -424,10 +422,9 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
         lShape: true,
       },
       {
-        id: 'pps-dewan-mbsa',
-        name: 'Dewan MBSA Seksyen 25 (PPS)',
-        shelterType: 'Municipal Community Hall',
-        capacity: 480,
+        id: 'shelter-dewan-mbsa',
+        name: 'Dewan MBSA Seksyen 25',
+        shelterType: 'Community hall (example public building, not a designated PPS)',
         cx: 48,
         cz: -146,
         w: 38,
@@ -435,10 +432,9 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
         height: 11,
       },
       {
-        id: 'pps-smk-sri-muda',
-        name: 'SMK Taman Sri Muda (PPS)',
-        shelterType: 'Secondary School Shelter Complex',
-        capacity: 820,
+        id: 'shelter-smk-sri-muda',
+        name: 'SMK Taman Sri Muda',
+        shelterType: 'School (example public building, not a designated PPS)',
         cx: -154,
         cz: -146,
         w: 42,
@@ -467,7 +463,7 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
     country: 'Malaysia',
     center: { lat: 3.1642, lon: 101.7036 },
     summary:
-      'Historic urban neighbourhood beside Sungai Klang and Sungai Bonus in central Kuala Lumpur with tight residential lanes, arterial Jalan Raja Muda Abdul Aziz, and mosque/school evacuation hubs.',
+      'Historic urban neighbourhood beside Sungai Klang and Sungai Bonus in central Kuala Lumpur with tight residential lanes, arterial Jalan Raja Muda Abdul Aziz, and a mosque, hall and school used as simulated shelters.',
     seed: 20240307,
     homePoint: { x: 48, z: 54 },
     homeLabel: 'Heritage House, Jalan Raja Alang',
@@ -572,10 +568,9 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
     ],
     reliefSpecs: [
       {
-        id: 'pps-masjid-jamek-kb',
-        name: 'Masjid Jamek Kampung Baru (PPS)',
-        shelterType: 'Refuge Hall & Relief Centre',
-        capacity: 740,
+        id: 'shelter-masjid-jamek-kb',
+        name: 'Masjid Jamek Kampung Baru',
+        shelterType: 'Place of worship (example public building, not a designated PPS)',
         cx: -82,
         cz: -120,
         w: 44,
@@ -583,10 +578,9 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
         height: 15,
       },
       {
-        id: 'pps-dewan-sultan-sulaiman',
-        name: 'Kelab Sultan Sulaiman Hall (PPS)',
-        shelterType: 'Community Assembly Centre',
-        capacity: 520,
+        id: 'shelter-dewan-sultan-sulaiman',
+        name: 'Kelab Sultan Sulaiman Hall',
+        shelterType: 'Community hall (example public building, not a designated PPS)',
         cx: 38,
         cz: -124,
         w: 38,
@@ -595,10 +589,9 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
         lShape: true,
       },
       {
-        id: 'pps-sk-jalan-raja-muda',
-        name: 'SK Jalan Raja Muda (PPS)',
-        shelterType: 'School Evacuation Centre',
-        capacity: 610,
+        id: 'shelter-sk-jalan-raja-muda',
+        name: 'SK Jalan Raja Muda',
+        shelterType: 'School (example public building, not a designated PPS)',
         cx: 205,
         cz: -115,
         w: 40,
@@ -623,7 +616,7 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
     country: 'Malaysia',
     center: { lat: 6.1318, lon: 102.2386 },
     summary:
-      'Northeast monsoon riverfront town bordering Sungai Kelantan with rapid river surge exposure along Jalan Sultanah Zainab and elevated civic evacuation halls inland.',
+      'Northeast monsoon riverfront town bordering Sungai Kelantan with river surge exposure along Jalan Sultanah Zainab, and inland schools and a hall used as simulated shelters.',
     seed: 20241129,
     homePoint: { x: -72, z: 32 },
     homeLabel: 'Townhouse, Jalan Post Office Lama',
@@ -716,10 +709,9 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
     ],
     reliefSpecs: [
       {
-        id: 'pps-sk-zainab',
-        name: 'SK Zainab 1 (PPS)',
-        shelterType: 'Elevated School Relief Centre',
-        capacity: 720,
+        id: 'shelter-sk-zainab',
+        name: 'SK Zainab 1',
+        shelterType: 'School (example public building, not a designated PPS)',
         cx: 196,
         cz: -120,
         w: 44,
@@ -728,10 +720,9 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
         lShape: true,
       },
       {
-        id: 'pps-dewan-jubli-perak',
-        name: 'Dewan Jubli Perak MPKB (PPS)',
-        shelterType: 'Municipal Evacuation Hall',
-        capacity: 560,
+        id: 'shelter-dewan-jubli-perak',
+        name: 'Dewan Jubli Perak MPKB',
+        shelterType: 'Community hall (example public building, not a designated PPS)',
         cx: 198,
         cz: 138,
         w: 40,
@@ -739,10 +730,9 @@ export const CURATED_LOCATIONS: GeoEnvironment[] = [
         height: 11.5,
       },
       {
-        id: 'pps-smk-kota-bharu',
-        name: 'SMK Kota Bharu (PPS)',
-        shelterType: 'Secondary School Shelter',
-        capacity: 640,
+        id: 'shelter-smk-kota-bharu',
+        name: 'SMK Kota Bharu',
+        shelterType: 'School (example public building, not a designated PPS)',
         cx: 84,
         cz: -145,
         w: 38,

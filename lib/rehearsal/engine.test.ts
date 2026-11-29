@@ -53,13 +53,13 @@ test('applySceneDirective clamps flood depth and blocks named roads', () => {
     floodDepthDelta: 1.4,
     blockRoadName: 'Persiaran Budiman',
     rainIntensity: 0.9,
-    highlightShelterId: 'pps-dewan-mbsa',
+    highlightShelterId: 'shelter-dewan-mbsa',
   });
 
   assert.equal(updated.floodDepth, 1.4);
   assert.equal(updated.rainIntensity, 0.9);
   assert.equal(updated.blockedRoadIds.includes('persiaran-budiman'), true);
-  assert.equal(updated.highlightedShelterId, 'pps-dewan-mbsa');
+  assert.equal(updated.highlightedShelterId, 'shelter-dewan-mbsa');
   assert.equal(updated.scenario, 'monsoon_surge');
 
   const clamped = applySceneDirective(updated, env, { setFloodDepth: 9.5 });
@@ -89,4 +89,62 @@ test('sortPreparednessGaps orders High before Medium before Low', () => {
     sorted.map((g) => g.severity),
     ['High', 'Medium', 'Low']
   );
+});
+
+test('applySceneDirective ignores unknown or partial road names instead of blocking another road', () => {
+  const env = CURATED_LOCATIONS[0];
+  const initial = createInitialDisasterState(env, 'calm');
+  for (const name of ['Jalan Imaginary 99', 'Jalan', 'Budiman']) {
+    const updated = applySceneDirective(initial, env, { blockRoadName: name });
+    assert.deepEqual(updated.blockedRoadIds, [], `"${name}" must not block anything`);
+    assert.deepEqual(updated.blockages, []);
+  }
+});
+
+test('applySceneDirective matches road names exactly, ignoring case and spacing', () => {
+  const env = CURATED_LOCATIONS[0];
+  const updated = applySceneDirective(createInitialDisasterState(env, 'calm'), env, {
+    blockRoadName: '  persiaran   BUDIMAN ',
+  });
+  assert.deepEqual(updated.blockedRoadIds, ['persiaran-budiman']);
+});
+
+test('blocking a named street blocks every segment of it', () => {
+  const base = CURATED_LOCATIONS[0];
+  const road = base.roads[0];
+  const env = {
+    ...base,
+    roads: [
+      { ...road, id: 'seg-a', name: 'Jalan Panjang' },
+      { ...road, id: 'seg-b', name: 'Jalan Panjang' },
+      { ...road, id: 'seg-c', name: 'Jalan Lain' },
+    ],
+  };
+  const updated = applySceneDirective(createInitialDisasterState(env, 'calm'), env, { blockRoadName: 'Jalan Panjang' });
+  assert.deepEqual(updated.blockedRoadIds, ['seg-a', 'seg-b']);
+  assert.equal(updated.blockages.length, 1);
+});
+
+test('unnamed roads cannot be targeted by name', () => {
+  const base = CURATED_LOCATIONS[0];
+  const env = { ...base, roads: [{ ...base.roads[0], id: 'unnamed', name: '' }] };
+  const updated = applySceneDirective(createInitialDisasterState(env, 'calm'), env, { blockRoadName: ' ' });
+  assert.deepEqual(updated.blockedRoadIds, []);
+});
+
+test('applySceneDirective highlights shelters by exact id only', () => {
+  const env = CURATED_LOCATIONS[0];
+  const initial = createInitialDisasterState(env, 'calm');
+  const byName = applySceneDirective(initial, env, { highlightShelterId: 'Dewan' });
+  assert.equal(byName.highlightedShelterId, initial.highlightedShelterId);
+  const byId = applySceneDirective(initial, env, { highlightShelterId: 'shelter-dewan-mbsa' });
+  assert.equal(byId.highlightedShelterId, 'shelter-dewan-mbsa');
+});
+
+test('road_blockage scenario blocks two different streets', () => {
+  const env = CURATED_LOCATIONS[0];
+  const state = createInitialDisasterState(env, 'road_blockage');
+  const names = new Set(state.blockages.map((b) => b.roadName));
+  assert.equal(state.blockages.length, 2);
+  assert.equal(names.size, 2);
 });

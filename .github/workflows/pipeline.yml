@@ -1,0 +1,82 @@
+name: CI
+
+# Validates every pull request and every push to main. Production deploys stay in Cloud Build
+# (cloudbuild.yaml), which runs the same lint, type-check and test gates before building the image,
+# so an unvalidated commit cannot reach Cloud Run even if this workflow is skipped.
+#
+# Path filtering lives in the `changes` job instead of `on.*.paths`: a workflow skipped by event
+# filters leaves required status checks pending forever, whereas a skipped job reports success.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Superseded PR runs are cancelled; runs on main always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Detect app changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      # A manual run always validates.
+      app: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.app == 'true' }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Match changed paths
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          # "some-with-excludes" lets the "!" pattern subtract, so a Markdown-only change is skipped.
+          predicate-quantifier: some-with-excludes
+          filters: |
+            app:
+              - "**"
+              - "!**/*.md"
+
+  validate:
+    name: Lint, type-check, test and build
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          # Matches the node:22 image used by the Dockerfile and Cloud Build.
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'

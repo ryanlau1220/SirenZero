@@ -1,5 +1,6 @@
 import type { GenUIAction, GenUIComponent, GenUIComponentType, MapFocus } from './catalog';
 import type { RehearsalChoice } from '../geospatial/types';
+import { MAX_DECISION_CHARS } from '../rehearsal/limits';
 
 /** State the app checks before honouring an action raised by a rendered component. */
 export interface ActionContext {
@@ -57,9 +58,17 @@ export function isFocusAvailable(focus: MapFocus, ctx: Pick<ActionContext, 'shel
   return true;
 }
 
-/** Decision text is built only from validated item labels, never from the action payload. */
+/**
+ * Decision text is built only from validated item labels, never from the action payload.
+ * Labels that would push it past the request limit are left out.
+ */
 export function composeChecklistDecision(labels: readonly string[]): string {
-  return `My next steps: ${labels.join('; ')}.`;
+  let text = 'My next steps:';
+  labels.forEach((label, index) => {
+    const next = `${text}${index === 0 ? ' ' : '; '}${label}`;
+    if (next.length < MAX_DECISION_CHARS) text = next;
+  });
+  return `${text}.`;
 }
 
 /**

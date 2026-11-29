@@ -2,29 +2,22 @@ import { NextRequest, NextResponse } from 'next/server';
 import { parseOverpassToEnvironment } from '@/lib/geospatial/osmParser';
 import { overpass } from '@/lib/geospatial/overpass';
 
-const NOMINATIM_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
-const USER_AGENT = 'SirenZeroDisasterPreparedness/1.0 (https://sirenzero.ai.studio)';
+import { nominatim, NominatimError } from '@/lib/geospatial/nominatim';
+import { clientKey, createRateLimiter, readJsonBody, tooManyRequests } from '@/lib/server/rateLimit';
 
-interface NominatimHit {
-  place_id: number;
-  display_name: string;
-  lat: string;
-  lon: string;
-  address?: {
-    suburb?: string;
-    neighbourhood?: string;
-    city?: string;
-    town?: string;
-    state?: string;
-    country?: string;
-  };
-}
+const MAX_BODY_BYTES = 4 * 1024;
+// Searches are cached and throttled further before reaching Nominatim.
+const searchLimiter = createRateLimiter({ limit: 15, windowMs: 60 * 1000 });
+// Each reconstruction is a heavy Overpass query on a shared public server.
+const reconstructLimiter = createRateLimiter({ limit: 6, windowMs: 60 * 1000 });
 
 /**
  * GET /api/geospatial?q=<place name>
  * Searches real-world places via OpenStreetMap Nominatim.
  */
 export async function GET(req: NextRequest) {
+  const limit = searchLimiter.check(clientKey(req.headers));
+  if (!limit.allowed) return tooManyRequests(limit.retryAfterSeconds);
   const query = req.nextUrl.searchParams.get('q')?.trim() ?? '';
   if (query.length < 2 || query.length > 120) {
     return NextResponse.json(
@@ -34,32 +27,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const url = new URL(NOMINATIM_ENDPOINT);
-    url.searchParams.set('q', query);
-    url.searchParams.set('format', 'jsonv2');
-    url.searchParams.set('addressdetails', '1');
-    url.searchParams.set('limit', '5');
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-
-    const res = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': USER_AGENT,
-        Accept: 'application/json',
-      },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (!res.ok) {
-      return NextResponse.json(
-        { error: `Location lookup failed (${res.status}). Try again or pick a preset neighbourhood.` },
-        { status: 502 }
-      );
-    }
-
-    const hits = (await res.json()) as NominatimHit[];
+    const hits = await nominatim.search(query);
     const results = hits.map((h) => {
       const addr = h.address ?? {};
       const shortName =
@@ -82,7 +50,10 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ results });
   } catch (err) {
-    const message = err instanceof Error && err.name === 'AbortError'
+    if (err instanceof NominatimError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    const message = err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')
       ? 'Location search timed out. Please try again.'
       : 'Unable to reach OpenStreetMap geocoding service.';
     return NextResponse.json({ error: message }, { status: 504 });
@@ -103,8 +74,15 @@ export async function POST(req: NextRequest) {
     country?: string;
     radiusMeters?: number;
   };
+  const limit = reconstructLimiter.check(clientKey(req.headers));
+  if (!limit.allowed) return tooManyRequests(limit.retryAfterSeconds);
   try {
-    body = await req.json();
+    const raw = await readJsonBody(req, MAX_BODY_BYTES);
+    if (raw === undefined) {
+      return NextResponse.json({ error: 'Request body is too large.' }, { status: 413 });
+    }
+    if (typeof raw !== 'object' || raw === null) throw new SyntaxError('Not an object');
+    body = raw as typeof body;
   } catch {
     return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
   }

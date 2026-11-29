@@ -27,6 +27,7 @@ import { shelterDisplayName, type SimulationSnapshot } from '@/lib/genui/metrics
 import { normalizeChoices, parseSurface } from '@/lib/genui/validate';
 import { sortPreparednessGaps } from '@/lib/rehearsal/engine';
 import { createGuidedFallback } from '@/lib/rehearsal/guidedFallback';
+import { MAX_DECISION_CHARS } from '@/lib/rehearsal/limits';
 import { buildGenUIContext, majorRoadNames } from '@/lib/rehearsal/response';
 import { readRehearsalStream } from '@/lib/rehearsal/stream';
 import DecisionDeck from './genui/DecisionDeck';
@@ -224,13 +225,15 @@ export default function RehearsalDrawer({
 
   const buildLocationContext = () => {
     const primaryRoute = allRoutes[0];
-    const nearestRouteSummary = primaryRoute
-      ? `Simulated route to ${primaryRoute.shelterName.replace(/\s*\(PPS\)/gi, '')}: ${primaryRoute.distanceMeters}m (${
-          primaryRoute.compromised
-            ? `COMPROMISED — ${primaryRoute.warningReason || 'flooded/blocked'}`
+    const nearestRouteSummary = !primaryRoute
+      ? 'No simulated shelters are mapped in this area.'
+      : primaryRoute.distanceMeters === null
+      ? `No simulated road route to ${primaryRoute.shelterName}: ${primaryRoute.warningReason ?? 'mapped roads do not connect'}. Do not describe any route as available.`
+      : `Simulated route to ${primaryRoute.shelterName}: ${primaryRoute.distanceMeters}m (${
+          primaryRoute.status === 'disrupted'
+            ? `DISRUPTED - ${primaryRoute.warningReason || 'flooded/blocked'}`
             : 'no simulated disruption detected; real accessibility unknown'
-        })`
-      : 'No mapped relief routes yet.';
+        })`;
 
     return {
       name: environment.name,
@@ -238,18 +241,15 @@ export default function RehearsalDrawer({
       homeLabel: environment.homeLabel,
       waterways: environment.waterways.map((w) => w.name),
       majorRoads: roadNames,
-      reliefCentres: environment.reliefCentres.map((s) => ({
-        id: s.id,
-        name: s.name.replace(/\s*\(PPS\)/gi, ''),
-      })),
+      reliefCentres: environment.reliefCentres.map((s) => ({ id: s.id, name: s.name })),
       exposedBuildings,
       floodedRoads,
       nearestRouteSummary,
       routeOptions: allRoutes.map((route) => ({
         shelterId: route.shelterId,
-        shelterName: shelterDisplayName(route.shelterName),
+        shelterName: route.shelterName,
+        status: route.status,
         distanceMeters: route.distanceMeters,
-        compromised: route.compromised,
         warningReason: route.warningReason,
       })),
     };
@@ -266,7 +266,9 @@ export default function RehearsalDrawer({
         disasterState,
         profile,
         scenarioTheme,
-        history,
+        history: history.map(({ ui, ...turn }) =>
+          ui ? { ...turn, ui: { components: ui.components.map((component) => ({ type: component.type })) } } : turn
+        ),
         userDecision,
     };
     setStreamPhase('Connecting to the rehearsal guide.');
@@ -891,6 +893,7 @@ export default function RehearsalDrawer({
                 id="custom-decision-input"
                 type="text"
                 value={customResponse}
+                maxLength={MAX_DECISION_CHARS}
                 onChange={(e) => setCustomResponse(e.target.value)}
                 disabled={loading}
                 placeholder="Or describe your own decision..."

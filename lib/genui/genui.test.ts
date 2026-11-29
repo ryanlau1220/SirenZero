@@ -9,13 +9,13 @@ import { partialJsonArrayItems } from '../rehearsal/stream';
 import { composeChecklistDecision, resolveAction } from './actions';
 import { buildSurfaceSchema } from './agent';
 import { GENUI_CATALOG_ID, PHASE_COMPONENTS, type GenUIContext, type GenUIComponent } from './catalog';
-import { readMetric, type SimulationSnapshot } from './metrics';
+import { ROUTE_STATUS_TEXT, readMetric, type SimulationSnapshot } from './metrics';
 import { cleanText, normalizeChoices, parseSurface, toWireSurface } from './validate';
 
 const ctx: GenUIContext = {
   phase: 'step',
   choiceIds: ['a', 'b', 'c'],
-  shelterIds: ['pps-sk-sri-muda', 'pps-dewan-mbsa'],
+  shelterIds: ['shelter-sk-sri-muda', 'shelter-dewan-mbsa'],
   roadNames: ['Persiaran Budiman', 'Jalan Makmur 25/64'],
   decisionTurns: [1],
 };
@@ -28,7 +28,7 @@ const choices = [
 
 const fullSurface = {
   components: [
-    { id: 'metrics', component: { SimulationMetrics: { title: 'Readings', metrics: ['flood_depth', 'route_status', 'bogus'], shelterId: 'pps-dewan-mbsa', why: 'Water and route status shape the next move.' } } },
+    { id: 'metrics', component: { SimulationMetrics: { title: 'Readings', metrics: ['flood_depth', 'route_status', 'bogus'], shelterId: 'shelter-dewan-mbsa', why: 'Water and route status shape the next move.' } } },
     {
       id: 'tree',
       component: {
@@ -52,7 +52,7 @@ const fullSurface = {
           title: 'Shelters',
           criteria: ['Time', 'Water exposure'],
           options: [
-            { id: 'one', label: 'SK Taman Sri Muda', choiceId: 'c', shelterId: 'pps-sk-sri-muda', assessments: [{ level: 'strength', note: 'Closer' }, { level: 'concern', note: 'Low street' }] },
+            { id: 'one', label: 'SK Taman Sri Muda', choiceId: 'c', shelterId: 'shelter-sk-sri-muda', assessments: [{ level: 'strength', note: 'Closer' }, { level: 'concern', note: 'Low street' }] },
             { id: 'two', label: 'Dewan MBSA', choiceId: '', shelterId: 'unknown-shelter', assessments: [{ level: 'tradeoff', note: '' }] },
           ],
         },
@@ -174,11 +174,11 @@ test('actions resolve only to offered, currently allowed decisions and scene upd
   );
   assert.equal(resolveAction(checklist, { type: 'submit_checklist', itemIds: [] }, open), null);
   assert.deepEqual(
-    resolveAction(compare, { type: 'map_focus', focus: { kind: 'shelter', shelterId: 'pps-sk-sri-muda' } }, open),
-    { kind: 'scene', focus: { kind: 'shelter', shelterId: 'pps-sk-sri-muda' } }
+    resolveAction(compare, { type: 'map_focus', focus: { kind: 'shelter', shelterId: 'shelter-sk-sri-muda' } }, open),
+    { kind: 'scene', focus: { kind: 'shelter', shelterId: 'shelter-sk-sri-muda' } }
   );
-  assert.equal(resolveAction(compare, { type: 'map_focus', focus: { kind: 'shelter', shelterId: 'pps-dewan-mbsa' } }, open), null);
-  assert.equal(resolveAction(metrics, { type: 'map_focus', focus: { kind: 'shelter', shelterId: 'pps-dewan-mbsa' } }, { ...open, shelterIds: [] }), null);
+  assert.equal(resolveAction(compare, { type: 'map_focus', focus: { kind: 'shelter', shelterId: 'shelter-dewan-mbsa' } }, open), null);
+  assert.equal(resolveAction(metrics, { type: 'map_focus', focus: { kind: 'shelter', shelterId: 'shelter-dewan-mbsa' } }, { ...open, shelterIds: [] }), null);
   assert.equal(resolveAction(undefined, { type: 'map_focus', focus: { kind: 'home' } }, open), null);
 });
 
@@ -201,9 +201,9 @@ test('simulation metrics come from deterministic state, not the model', () => {
   assert.equal(readMetric('rain_intensity', snapshot, null).value, 'Heavy');
   assert.equal(readMetric('blocked_roads', snapshot, null).value, '1');
   assert.equal(readMetric('exposed_buildings', snapshot, null).value, String(exposure.exposedBuildings));
-  const route = routes.find((r) => r.shelterId === 'pps-dewan-mbsa')!;
-  assert.equal(readMetric('route_walk_time', snapshot, 'pps-dewan-mbsa').value, `${route.estimatedMinutesWalk} min`);
-  assert.equal(readMetric('route_status', snapshot, 'pps-dewan-mbsa').value, route.compromised ? 'Disrupted' : 'No simulated disruption');
+  const route = routes.find((r) => r.shelterId === 'shelter-dewan-mbsa')!;
+  assert.equal(readMetric('route_walk_time', snapshot, 'shelter-dewan-mbsa').value, `${route.estimatedMinutesWalk} min`);
+  assert.equal(readMetric('route_status', snapshot, 'shelter-dewan-mbsa').value, ROUTE_STATUS_TEXT[route.status]);
   assert.equal(readMetric('route_distance', snapshot, 'missing').value, 'No mapped route');
 });
 

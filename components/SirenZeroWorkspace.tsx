@@ -19,7 +19,10 @@ import type {
   SceneDirective,
 } from '@/lib/geospatial/types';
 import {
+  addRoadBlockage,
   applySceneDirective,
+  findRoadsByName,
+  findShelterById,
   countExposedBuildings,
   createInitialDisasterState,
 } from '@/lib/rehearsal/engine';
@@ -125,20 +128,13 @@ export default function SirenZeroWorkspace() {
       }
       const primaryRoad =
         environment.roads.find((r) => r.roadClass === 'primary') ?? environment.roads[0];
-      if (!primaryRoad || primaryRoad.points.length === 0) return prev;
-      const mid = primaryRoad.points[Math.floor(primaryRoad.points.length / 2)];
+      if (!primaryRoad) return prev;
+      const street = primaryRoad.name ? findRoadsByName(environment, primaryRoad.name) : [primaryRoad];
+      const blocked = addRoadBlockage([], [], street, 'Simulated arterial road disruption', 'blk-manual');
+      if (blocked.blockages.length === 0) return prev;
       return {
         ...prev,
-        blockedRoadIds: [primaryRoad.id],
-        blockages: [
-          {
-            id: `blk-manual-${primaryRoad.id}`,
-            roadId: primaryRoad.id,
-            roadName: primaryRoad.name,
-            position: { x: mid.x, z: mid.z },
-            reason: 'Simulated arterial road disruption',
-          },
-        ],
+        ...blocked,
         trafficDensity: Math.max(prev.trafficDensity, 1.3),
         scenario: prev.floodDepth >= 1.0 ? 'monsoon_surge' : 'road_blockage',
       };
@@ -182,22 +178,15 @@ export default function SirenZeroWorkspace() {
   const handleApplyDirective = useCallback(
     (directive: SceneDirective) => {
       setDisasterState((prev) => applySceneDirective(prev, environment, directive));
-      const road = directive.blockRoadName
-        ? environment.roads.find((r) => r.name.toLowerCase() === directive.blockRoadName!.toLowerCase())
-        : undefined;
+      const street = directive.blockRoadName ? findRoadsByName(environment, directive.blockRoadName) : [];
+      const road = street[Math.floor(street.length / 2)];
       if (road?.points.length) {
         const point = road.points[Math.floor(road.points.length / 2)];
         setFocusPoint({ x: point.x, z: point.z });
       }
-      if (directive.highlightShelterId) {
-        const found = environment.reliefCentres.find(
-          (s) =>
-            s.id === directive.highlightShelterId ||
-            s.name.toLowerCase().includes(directive.highlightShelterId!.toLowerCase())
-        );
-        if (found) {
-          setSelectedShelterId(found.id);
-        }
+      const found = findShelterById(environment, directive.highlightShelterId);
+      if (found) {
+        setSelectedShelterId(found.id);
       }
     },
     [environment]
@@ -208,10 +197,12 @@ export default function SirenZeroWorkspace() {
   const handleSceneFocus = useCallback(
     (focus: MapFocus) => {
       if (focus.kind === 'shelter') {
-        if (!environment.reliefCentres.some((s) => s.id === focus.shelterId)) return;
-        handleSelectShelter(focus.shelterId);
+        const shelter = findShelterById(environment, focus.shelterId);
+        if (!shelter) return;
+        handleSelectShelter(shelter.id);
       } else if (focus.kind === 'road') {
-        const road = environment.roads.find((r) => r.name.toLowerCase() === focus.roadName.toLowerCase());
+        const street = findRoadsByName(environment, focus.roadName);
+        const road = street[Math.floor(street.length / 2)];
         if (!road?.points.length) return;
         const point = road.points[Math.floor(road.points.length / 2)];
         setFocusPoint({ x: point.x, z: point.z });

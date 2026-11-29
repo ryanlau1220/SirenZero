@@ -5,12 +5,22 @@ import { isGenUIComponentType } from '@/lib/genui/catalog';
 import { parseSurface, toWireSurface } from '@/lib/genui/validate';
 import { createGuidedFallback } from '@/lib/rehearsal/guidedFallback';
 import { finalizeRehearsalResult, requestGenUIContext } from '@/lib/rehearsal/response';
+import {
+  rehearsalRequestSchema,
+  reportResponseSchema,
+  stepResponseSchema,
+  type RehearsalRequest,
+} from '@/lib/rehearsal/schemas';
 import { partialJsonArrayItems, partialJsonString } from '@/lib/rehearsal/stream';
-import type {
-  DisasterState,
-  HouseholdProfile,
-  RehearsalTurn,
-} from '@/lib/geospatial/types';
+import { clientKey, createRateLimiter, readJsonBody, tooManyRequests } from '@/lib/server/rateLimit';
+
+const MAX_BODY_BYTES = 64 * 1024;
+// A full rehearsal is 4 requests (start, 2 responses, report), so this allows about 5 per 10 minutes.
+const perClientLimiter = createRateLimiter({ limit: 20, windowMs: 10 * 60 * 1000 });
+// Caps Gemini spend per server instance even if many addresses are used.
+const perInstanceLimiter = createRateLimiter({ limit: 120, windowMs: 60 * 1000 });
+
+type HistoryTurn = RehearsalRequest['history'][number];
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -57,27 +67,6 @@ function eventResponse(run: (emit: StreamEmitter) => Promise<unknown>) {
     'Cache-Control': 'no-store, no-transform',
     'X-Accel-Buffering': 'no',
   } });
-}
-
-interface RehearsalRequestBody {
-  action: 'start' | 'respond' | 'report';
-  locationContext: {
-    name: string;
-    region: string;
-    homeLabel: string;
-    waterways: string[];
-    majorRoads: string[];
-    reliefCentres: Array<{ id: string; name: string }>;
-    exposedBuildings: number;
-    floodedRoads: number;
-    nearestRouteSummary: string;
-    routeOptions?: Array<{ shelterId: string; shelterName: string; distanceMeters?: number; compromised: boolean; warningReason?: string }>;
-  };
-  disasterState: DisasterState;
-  profile: HouseholdProfile;
-  scenarioTheme: string;
-  history: RehearsalTurn[];
-  userDecision?: string;
 }
 
 const STEP_RESPONSE_SCHEMA = {
@@ -197,17 +186,33 @@ const REPORT_RESPONSE_SCHEMA = {
 };
 
 export async function POST(req: NextRequest) {
-  let body: RehearsalRequestBody;
+  const clientLimit = perClientLimiter.check(clientKey(req.headers));
+  if (!clientLimit.allowed) return tooManyRequests(clientLimit.retryAfterSeconds);
+  const instanceLimit = perInstanceLimiter.check('all');
+  if (!instanceLimit.allowed) return tooManyRequests(instanceLimit.retryAfterSeconds);
+
+  let raw: unknown;
   try {
-    body = await req.json();
+    raw = await readJsonBody(req, MAX_BODY_BYTES);
   } catch {
     return NextResponse.json({ error: 'Invalid rehearsal request payload.' }, { status: 400 });
   }
-
-  const { action, locationContext, disasterState, profile, scenarioTheme, history, userDecision } = body;
-  if (!['start', 'respond', 'report'].includes(action) || !locationContext || !profile || !disasterState || !Array.isArray(history)) {
-    return NextResponse.json({ error: 'Missing required rehearsal context.' }, { status: 400 });
+  if (raw === undefined) {
+    return NextResponse.json({ error: 'Rehearsal request is too large.' }, { status: 413 });
   }
+  const parsedBody = rehearsalRequestSchema.safeParse(raw);
+  if (!parsedBody.success) {
+    return NextResponse.json({ error: 'Missing or invalid rehearsal context.' }, { status: 400 });
+  }
+  const body: RehearsalRequest = parsedBody.data;
+  const { action, locationContext, disasterState, profile, scenarioTheme, history, userDecision } = body;
+  const responseSchema =
+    action === 'report'
+      ? reportResponseSchema
+      : stepResponseSchema({
+          majorRoads: locationContext.majorRoads,
+          shelterIds: locationContext.reliefCentres.map((s) => s.id),
+        });
   const ai = getGeminiClient();
   if (!ai) {
     const result = { result: finalizeRehearsalResult(body, createGuidedFallback(body)).result, source: 'guided' };
@@ -220,7 +225,7 @@ export async function POST(req: NextRequest) {
   const systemInstruction = `You are SirenZero, a calm, authoritative, practical disaster preparedness coach inspired by Malaysia's MySiren emergency warning system.
 Your job is to guide residents through realistic hypothetical disaster rehearsals grounded in THEIR exact reconstructed neighbourhood so they bridge the gap between hearing a warning and acting safely.
 Rules:
-- This is a hypothetical exercise, never an official MySiren alert. Roads and waterways may be mapped or illustrated; all conditions are imagined.
+- This is a hypothetical exercise, never an official MySiren alert. Roads and waterways may be mapped or illustrated; all conditions are imagined. Ground elevations in the simulation are estimated, not measured, so never describe an area as higher or lower ground.
 - The suggested shelter locations are simulation placeholders, not verified or operational PPS. Never claim they are official, open, safe, higher ground, or reachable. Do not invent capacities or elevations.
 - Reference supplied place names only when useful, and describe road closures, flooding and route status as simulated. Never invent additional local facts.
 - The consequence must describe only changes represented by sceneDirective (flood depth, rain, blocked road or highlighted shelter). Tie critique and report findings to actual user decisions and household details; do not invent choices.
@@ -231,15 +236,17 @@ Rules:
 
 ${GENUI_SYSTEM_GUIDE}`;
 
-  const routeStatusLine = (Array.isArray(locationContext.routeOptions) ? locationContext.routeOptions : [])
-    .filter((route) => typeof route?.shelterId === 'string' && typeof route.shelterName === 'string')
-    .slice(0, 6)
+  const routeStatusText = {
+    clear: 'no simulated disruption',
+    disrupted: 'disrupted',
+    no_connected_route: 'no connected road route',
+    no_road_access: 'no road access',
+  } as const;
+  const routeStatusLine = (locationContext.routeOptions ?? [])
     .map((route) => {
-      const distance = typeof route.distanceMeters === 'number' && Number.isFinite(route.distanceMeters) ? ` ~${Math.round(route.distanceMeters)}m,` : '';
-      const status = route.compromised === true
-        ? `disrupted (${typeof route.warningReason === 'string' && route.warningReason ? route.warningReason.slice(0, 120) : 'flooded or blocked'})`
-        : 'no simulated disruption';
-      return `${route.shelterName} [id=${route.shelterId}]:${distance} ${status}`;
+      const distance = route.distanceMeters === null ? '' : ` ~${Math.round(route.distanceMeters)}m,`;
+      const reason = route.status !== 'clear' && route.warningReason ? ` (${route.warningReason})` : '';
+      return `${route.shelterName} [id=${route.shelterId}]:${distance} ${routeStatusText[route.status]}${reason}`;
     })
     .join('; ') || 'not supplied';
 
@@ -248,7 +255,7 @@ NEIGHBOURHOOD CONTEXT:
 - Area: ${locationContext.name}, ${locationContext.region}
 - Starting Point: ${locationContext.homeLabel}
 - Waterways: ${locationContext.waterways.join(', ') || 'Local drainage network'}
-- Major Roads: ${locationContext.majorRoads.join(', ')}
+- Major Roads: ${locationContext.majorRoads.join(', ') || 'none named (leave blockRoadName empty)'}
 - Simulated shelter placeholders (not verified PPS): ${locationContext.reliefCentres.map((s) => `${s.name} [id=${s.id}]`).join('; ') || 'none'}
 - Current 3D Simulation State: floodDepth=${disasterState.floodDepth}m, blockedRoads=${disasterState.blockages.map((b) => b.roadName).join(', ') || 'none'}, exposedBuildings=${locationContext.exposedBuildings}, floodedRoads=${locationContext.floodedRoads}
 - Route Status: ${locationContext.nearestRouteSummary}
@@ -264,12 +271,12 @@ SCENARIO THEME: ${scenarioTheme}
 `;
 
   // Only component type names are read from the client-supplied history.
-  const componentsShown = (turn: RehearsalTurn) => {
+  const componentsShown = (turn: HistoryTurn) => {
     const components = Array.isArray(turn.ui?.components) ? turn.ui.components : [];
     const types = components.map((component) => component?.type).filter(isGenUIComponentType);
     return types.length > 0 ? ` (visual guide: ${types.join(', ')})` : '';
   };
-  const decisionVia = (turn: RehearsalTurn) =>
+  const decisionVia = (turn: HistoryTurn) =>
     turn.decisionSource && isGenUIComponentType(turn.decisionSource) ? ` via ${turn.decisionSource}` : '';
   const transcript = history
     .map((t) =>
@@ -380,12 +387,19 @@ ${surfaceInstruction('report')}`;
       rawText = rawText.trim();
       if (!rawText) throw new Error('Empty model response');
 
-      const parsed = JSON.parse(rawText);
-      const valid = action === 'report'
-        ? typeof parsed?.readinessSummary === 'string' && Array.isArray(parsed.strengths) && Array.isArray(parsed.gaps) && Array.isArray(parsed.householdChecklist)
-        : typeof parsed?.narrative === 'string' && Array.isArray(parsed.choices) && parsed.choices.length > 0 && parsed.choices.every((choice: unknown) => typeof choice === 'object' && choice !== null && typeof (choice as { label?: unknown }).label === 'string') && parsed.sceneDirective && typeof parsed.sceneDirective === 'object';
-      if (!valid) throw new Error('Invalid model response');
-      const finalized = finalizeRehearsalResult(body, parsed);
+      const json: unknown = JSON.parse(rawText);
+      const validated = responseSchema.safeParse(json);
+      if (!validated.success) {
+        console.error('Rehearsal model response failed validation', {
+          model,
+          issues: validated.error.issues.slice(0, 5).map((issue) => `${issue.path.join('.')}: ${issue.code}`),
+        });
+        throw new Error('Invalid model response');
+      }
+      // The zod schema strips `ui`; the catalog validator checks it on its own and drops
+      // invalid components instead of failing the turn.
+      const ui = json && typeof json === 'object' ? (json as { ui?: unknown }).ui : undefined;
+      const finalized = finalizeRehearsalResult(body, { ...validated.data, ui });
       if (finalized.issues.length > 0) {
         console.warn('Generative UI components rejected', { model, issues: finalized.issues.slice(0, 8) });
       }

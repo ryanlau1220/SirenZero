@@ -5,9 +5,10 @@ import type { GeoEnvironment, RehearsalTurn } from '../geospatial/types';
 /** Road names offered to the model; shared so the server and browser validate alike. */
 export function majorRoadNames(environment: Pick<GeoEnvironment, 'roads'>): string[] {
   return environment.roads
-    .filter((road) => road.roadClass === 'primary' || road.roadClass === 'secondary')
-    .slice(0, 8)
-    .map((road) => road.name);
+    .filter((road) => (road.roadClass === 'primary' || road.roadClass === 'secondary') && road.name)
+    .map((road) => road.name)
+    .filter((name, index, all) => all.indexOf(name) === index)
+    .slice(0, 8);
 }
 
 function strings(value: unknown): string[] {

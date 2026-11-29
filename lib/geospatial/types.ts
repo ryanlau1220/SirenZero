@@ -23,8 +23,8 @@ export interface BuildingFeature {
   footprint: Point2D[];
   centroid: Point2D;
   height: number; // meters
-  groundElevation: number; // meters relative to local datum (0 = river bank low point)
-  capacity?: number; // for relief centres
+  /** Estimated, not measured: see GeoEnvironment.terrain. Meters above the local river-bank datum. */
+  groundElevation: number;
   shelterType?: string;
 }
 
@@ -36,7 +36,13 @@ export interface RoadFeature {
   roadClass: RoadClass;
   width: number; // meters
   points: Point2D[];
-  elevation: number; // average elevation above datum in meters
+  /**
+   * Junction identity for each point, aligned with `points`. Two roads connect only where they
+   * share a key (OSM node IDs for live data). Without keys, only exactly equal coordinates connect.
+   */
+  nodeKeys?: string[];
+  /** Estimated, not measured: see GeoEnvironment.terrain. */
+  elevation: number;
 }
 
 export interface WaterwayFeature {
@@ -47,14 +53,27 @@ export interface WaterwayFeature {
   isPolygon?: boolean;
 }
 
+/**
+ * A simulated shelter placeholder. For live data this is a public building tagged in OSM
+ * (school, community centre, town hall, place of worship); it is never a verified PPS.
+ */
 export interface ReliefCentre {
   id: string;
   buildingId: string;
   name: string;
   shelterType: string;
-  capacity: number;
   position: Point2D;
-  elevation: number; // meters above datum
+  /** Same estimate as the building's groundElevation. */
+  elevation: number;
+}
+/**
+ * How elevations were produced. No measured terrain data is used; this records the estimate.
+ * - waterway-distance: rises with distance from the nearest mapped waterway.
+ * - flat-default: no waterways mapped, so every feature gets the same default elevation.
+ */
+export interface TerrainInfo {
+  source: 'estimated';
+  method: 'waterway-distance' | 'flat-default';
 }
 
 export interface GeoEnvironment {
@@ -72,6 +91,7 @@ export interface GeoEnvironment {
   roads: RoadFeature[];
   waterways: WaterwayFeature[];
   reliefCentres: ReliefCentre[];
+  terrain: TerrainInfo;
   terrainBounds: {
     minX: number;
     maxX: number;
@@ -104,15 +124,27 @@ export interface DisasterState {
   highlightedShelterId: string | null;
 }
 
+/**
+ * - clear: a connected road path exists with no simulated flooding or blockage.
+ * - disrupted: the only connected path crosses flooded or blocked roads.
+ * - no_connected_route: home and shelter are near mapped roads, but the roads do not connect.
+ * - no_road_access: home or shelter is too far from any mapped road, or there are no roads.
+ */
+export type RouteStatus = 'clear' | 'disrupted' | 'no_connected_route' | 'no_road_access';
 export interface RouteEvaluation {
   shelterId: string;
   shelterName: string;
+  status: RouteStatus;
+  /** True only for `clear`. */
   reachable: boolean;
+  /** True for every status except `clear`. */
   compromised: boolean;
+  /** Empty when no road path exists; a straight line is never substituted. */
   path: Point2D[];
-  distanceMeters: number;
-  estimatedMinutesWalk: number;
-  estimatedMinutesDrive: number;
+  /** Null when no road path exists. */
+  distanceMeters: number | null;
+  estimatedMinutesWalk: number | null;
+  estimatedMinutesDrive: number | null;
   floodedSegments: number;
   blockedSegments: number;
   warningReason?: string;

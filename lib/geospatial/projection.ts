@@ -145,3 +145,14 @@ export function distancePointToPolyline(p: Point2D, line: Point2D[]): number {
   }
   return minDist;
 }
+
+/** Elevation used for every feature when no waterway is mapped to estimate from. */
+export const FLAT_DEFAULT_ELEVATION_M = 1.2;
+/**
+ * Estimated ground elevation above the local river-bank datum: 0.2 m at the water's edge,
+ * rising linearly to 3.3 m about 250 m away. This is a modelling assumption, not measured terrain.
+ */
+export function estimateElevationFromWaterwayDistance(distanceMeters: number): number {
+  const rise = Math.min(3.1, (Math.max(0, distanceMeters) / 210) * 2.6);
+  return Number((0.2 + rise).toFixed(2));
+}

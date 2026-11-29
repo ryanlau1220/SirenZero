@@ -1,6 +1,6 @@
 import { CircleCheck, Route, Scale, TriangleAlert, type LucideIcon } from 'lucide-react';
 import type { Assessment, ComparisonCardSpec } from '@/lib/genui/catalog';
-import { formatDistance, routeFor } from '@/lib/genui/metrics';
+import { ROUTE_STATUS_TEXT, formatDistance, routeFor } from '@/lib/genui/metrics';
 import { ChoiceTag, ChooseButton, MapButton } from './parts';
 import type { GenUIViewProps } from './types';
 
@@ -23,10 +23,11 @@ export default function ComparisonCardView({ spec, bindings, caps, dispatch }: G
               {option.choiceId && <ChoiceTag choiceId={option.choiceId} bindings={bindings} />}
             </div>
             {route && (
-              <p className="genui-compare__route" data-status={route.compromised ? 'caution' : 'clear'}>
+              <p className="genui-compare__route" data-status={route.status === 'clear' ? 'clear' : 'caution'}>
                 <Route size={12} aria-hidden="true" />
                 <span>
-                  Simulated route: {formatDistance(route.distanceMeters)} · {route.compromised ? 'Disrupted' : 'No simulated disruption'}
+                  Simulated route: {route.distanceMeters === null ? '' : `${formatDistance(route.distanceMeters)} · `}
+                  {ROUTE_STATUS_TEXT[route.status]}
                 </span>
               </p>
             )}

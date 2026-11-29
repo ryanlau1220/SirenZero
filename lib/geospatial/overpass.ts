@@ -21,7 +21,7 @@ export function buildOverpassQuery(lat: number, lon: number, radius: number): st
   way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|service)$"](${bbox(radius + 60)});
   way["waterway"~"^(river|canal|stream|drain)$"](${bbox(radius + 90)});
   way["natural"="water"](${bbox(radius + 90)});
-  node["amenity"~"^(school|community_centre|shelter|townhall|place_of_worship)$"](${bbox(radius + 80)});
+  node["amenity"~"^(school|college|community_centre|townhall|place_of_worship)$"](${bbox(radius + 80)});
 );
 out body geom;`;
 }

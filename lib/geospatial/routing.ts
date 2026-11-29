@@ -1,3 +1,4 @@
+import { coordinateKey } from './junctions';
 import { distance2D } from './projection';
 import type {
   DisasterState,
@@ -6,271 +7,286 @@ import type {
   ReliefCentre,
   RoadFeature,
   RouteEvaluation,
+  RouteStatus,
 } from './types';
 
-interface GraphNode {
-  key: string;
-  point: Point2D;
-  edges: Array<{
-    to: string;
-    length: number;
-    roadId: string;
-    roadName: string;
-    elevation: number;
-    isFlooded: boolean;
-    isBlocked: boolean;
-  }>;
+/**
+ * Home, or a shelter building's outline, farther than this from every mapped road has no known
+ * road access.
+ */
+export const MAX_ROAD_ACCESS_M = 60;
+
+const BLOCKED_PENALTY = 3200;
+const FLOODED_PENALTY = 1800;
+
+interface Segment {
+  from: string;
+  to: string;
+  a: Point2D;
+  b: Point2D;
+  roadName: string;
+  isFlooded: boolean;
+  isBlocked: boolean;
 }
 
-const SNAP_GRID_M = 8;
-
-function quantizeKey(p: Point2D): string {
-  const qx = Math.round(p.x / SNAP_GRID_M);
-  const qz = Math.round(p.z / SNAP_GRID_M);
-  return `${qx},${qz}`;
+interface Edge {
+  to: string;
+  length: number;
+  roadName: string;
+  isFlooded: boolean;
+  isBlocked: boolean;
 }
 
 /**
  * Checks if a road segment is considered flooded under the current disaster state.
- * Roads submerged by >= 0.30m are dangerous for sedans and pedestrians.
+ * Roads submerged by >= 0.25m are treated as dangerous for cars and pedestrians.
  */
 export function isRoadFlooded(road: RoadFeature, floodDepth: number): boolean {
   return floodDepth >= road.elevation + 0.25;
 }
 
 /**
- * Builds a snapped undirected road graph from environment roads and marks
- * flooded / blocked segments against the active DisasterState.
+ * Road segments with junction keys. Roads connect only where they share a key: an OSM node ID
+ * for live data, or an exactly equal coordinate otherwise. Nothing is snapped or bridged.
  */
-function buildRoadGraph(env: GeoEnvironment, disaster: DisasterState): Map<string, GraphNode> {
-  const nodes = new Map<string, GraphNode>();
+function buildSegments(env: GeoEnvironment, disaster: DisasterState): Segment[] {
   const blockedSet = new Set(disaster.blockedRoadIds);
-
-  const ensureNode = (p: Point2D): GraphNode => {
-    const key = quantizeKey(p);
-    let existing = nodes.get(key);
-    if (!existing) {
-      existing = { key, point: { x: p.x, z: p.z }, edges: [] };
-      nodes.set(key, existing);
-    }
-    return existing;
-  };
-
+  const segments: Segment[] = [];
   for (const road of env.roads) {
-    const flooded = isRoadFlooded(road, disaster.floodDepth);
-    const blocked = blockedSet.has(road.id);
-
+    const isFlooded = isRoadFlooded(road, disaster.floodDepth);
+    const isBlocked = blockedSet.has(road.id);
+    const keyAt = (i: number) => road.nodeKeys?.[i] ?? coordinateKey(road.points[i]);
     for (let i = 0; i < road.points.length - 1; i++) {
-      const a = ensureNode(road.points[i]);
-      const b = ensureNode(road.points[i + 1]);
-      if (a.key === b.key) continue;
-      const length = Math.max(1, distance2D(a.point, b.point));
-
-      a.edges.push({
-        to: b.key,
-        length,
-        roadId: road.id,
-        roadName: road.name,
-        elevation: road.elevation,
-        isFlooded: flooded,
-        isBlocked: blocked,
-      });
-      b.edges.push({
-        to: a.key,
-        length,
-        roadId: road.id,
-        roadName: road.name,
-        elevation: road.elevation,
-        isFlooded: flooded,
-        isBlocked: blocked,
-      });
+      const from = keyAt(i);
+      const to = keyAt(i + 1);
+      if (from === to) continue;
+      segments.push({ from, to, a: road.points[i], b: road.points[i + 1], roadName: road.name, isFlooded, isBlocked });
     }
   }
-
-  // Connect nearby disconnected road endpoints within 35m (bridging small OSM junction gaps)
-  const nodeList = Array.from(nodes.values());
-  for (let i = 0; i < nodeList.length; i++) {
-    for (let j = i + 1; j < nodeList.length; j++) {
-      const a = nodeList[i];
-      const b = nodeList[j];
-      const d = distance2D(a.point, b.point);
-      if (d <= 30 && !a.edges.some((e) => e.to === b.key)) {
-        a.edges.push({
-          to: b.key,
-          length: d,
-          roadId: 'connector',
-          roadName: 'Connector',
-          elevation: 1.5,
-          isFlooded: false,
-          isBlocked: false,
-        });
-        b.edges.push({
-          to: a.key,
-          length: d,
-          roadId: 'connector',
-          roadName: 'Connector',
-          elevation: 1.5,
-          isFlooded: false,
-          isBlocked: false,
-        });
-      }
-    }
-  }
-
-  return nodes;
+  return segments;
 }
 
-function findNearestNode(nodes: Map<string, GraphNode>, target: Point2D): GraphNode | null {
-  let best: GraphNode | null = null;
-  let bestDist = Infinity;
-  for (const node of nodes.values()) {
-    const d = distance2D(node.point, target);
-    if (d < bestDist) {
-      bestDist = d;
-      best = node;
-    }
-  }
-  return best;
+function projectOntoSegment(p: Point2D, a: Point2D, b: Point2D): { t: number; point: Point2D; distance: number } {
+  const abx = b.x - a.x;
+  const abz = b.z - a.z;
+  const lenSq = abx * abx + abz * abz;
+  const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.z - a.z) * abz) / lenSq)) : 0;
+  const point = { x: a.x + t * abx, z: a.z + t * abz };
+  return { t, point, distance: distance2D(p, point) };
 }
 
 /**
- * Solves the optimal evacuation path from `env.homePoint` to `shelter` using Dijkstra.
- * Strongly penalizes flooded and blocked segments so safe detours are chosen first;
- * if no dry/unblocked route exists, returns the compromised route with explicit hazard counts.
+ * Attaches `target` to the nearest road segment that any of `outline` (the target itself, or a
+ * building footprint) comes within MAX_ROAD_ACCESS_M of. The segment is split where `target`
+ * projects onto it, so the route meets the road at that point.
+ */
+function attachToRoad(
+  segments: Segment[],
+  target: Point2D,
+  outline: Point2D[],
+  key: string
+): { key: string; roadPoint: Point2D; accessMeters: number } | null {
+  let bestIdx = -1;
+  let bestGap = Infinity;
+  for (let idx = 0; idx < segments.length; idx++) {
+    let gap = Infinity;
+    for (const p of outline) gap = Math.min(gap, projectOntoSegment(p, segments[idx].a, segments[idx].b).distance);
+    if (gap <= MAX_ROAD_ACCESS_M && gap < bestGap) {
+      bestGap = gap;
+      bestIdx = idx;
+    }
+  }
+  if (bestIdx < 0) return null;
+  const seg = segments[bestIdx];
+  const hit = projectOntoSegment(target, seg.a, seg.b);
+  if (hit.t <= 1e-6) return { key: seg.from, roadPoint: seg.a, accessMeters: hit.distance };
+  if (hit.t >= 1 - 1e-6) return { key: seg.to, roadPoint: seg.b, accessMeters: hit.distance };
+  segments.splice(
+    bestIdx,
+    1,
+    { ...seg, to: key, b: hit.point },
+    { ...seg, from: key, a: hit.point }
+  );
+  return { key, roadPoint: hit.point, accessMeters: hit.distance };
+}
+
+function buildAdjacency(segments: Segment[]): { adjacency: Map<string, Edge[]>; points: Map<string, Point2D> } {
+  const adjacency = new Map<string, Edge[]>();
+  const points = new Map<string, Point2D>();
+  const add = (from: string, edge: Edge) => {
+    const list = adjacency.get(from);
+    if (list) list.push(edge);
+    else adjacency.set(from, [edge]);
+  };
+  for (const s of segments) {
+    const length = Math.max(0.1, distance2D(s.a, s.b));
+    const info = { length, roadName: s.roadName, isFlooded: s.isFlooded, isBlocked: s.isBlocked };
+    add(s.from, { to: s.to, ...info });
+    add(s.to, { to: s.from, ...info });
+    points.set(s.from, s.a);
+    points.set(s.to, s.b);
+  }
+  return { adjacency, points };
+}
+
+/** Minimal binary heap keyed by cost, for Dijkstra. */
+class MinHeap {
+  private items: Array<{ key: string; cost: number }> = [];
+  get size() {
+    return this.items.length;
+  }
+  push(key: string, cost: number) {
+    const items = this.items;
+    items.push({ key, cost });
+    let i = items.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (items[parent].cost <= items[i].cost) break;
+      [items[parent], items[i]] = [items[i], items[parent]];
+      i = parent;
+    }
+  }
+  pop(): { key: string; cost: number } | undefined {
+    const items = this.items;
+    const top = items[0];
+    const last = items.pop();
+    if (items.length > 0 && last) {
+      items[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1;
+        const r = l + 1;
+        let m = i;
+        if (l < items.length && items[l].cost < items[m].cost) m = l;
+        if (r < items.length && items[r].cost < items[m].cost) m = r;
+        if (m === i) break;
+        [items[m], items[i]] = [items[i], items[m]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}
+
+function noRoute(shelter: ReliefCentre, status: RouteStatus, warningReason: string): RouteEvaluation {
+  return {
+    shelterId: shelter.id,
+    shelterName: shelter.name,
+    status,
+    reachable: false,
+    compromised: true,
+    path: [],
+    distanceMeters: null,
+    estimatedMinutesWalk: null,
+    estimatedMinutesDrive: null,
+    floodedSegments: 0,
+    blockedSegments: 0,
+    warningReason,
+  };
+}
+
+/**
+ * Finds the shortest road path from `env.homePoint` to `shelter` using Dijkstra on mapped roads only.
+ * Flooded and blocked segments are heavily penalised so a clear detour is preferred; if only a
+ * hazardous path exists it is returned as `disrupted`. When the roads do not connect, or home or the
+ * shelter is not near a mapped road, no path is returned.
  */
 export function evaluateEvacuationRoute(
   env: GeoEnvironment,
   shelter: ReliefCentre,
   disaster: DisasterState
 ): RouteEvaluation {
-  const graph = buildRoadGraph(env, disaster);
-  const startNode = findNearestNode(graph, env.homePoint);
-  const endNode = findNearestNode(graph, shelter.position);
-
-  if (!startNode || !endNode) {
-    const directDist = Math.round(distance2D(env.homePoint, shelter.position));
-    return {
-      shelterId: shelter.id,
-      shelterName: shelter.name,
-      reachable: true,
-      compromised: disaster.floodDepth > 1.2,
-      path: [env.homePoint, shelter.position],
-      distanceMeters: directDist,
-      estimatedMinutesWalk: Math.max(2, Math.round(directDist / 70)),
-      estimatedMinutesDrive: Math.max(1, Math.round(directDist / 260)),
-      floodedSegments: disaster.floodDepth > 1.2 ? 1 : 0,
-      blockedSegments: 0,
-      warningReason: disaster.floodDepth > 1.2 ? 'Direct corridor exposed to high water' : undefined,
-    };
+  const segments = buildSegments(env, disaster);
+  if (segments.length === 0) {
+    return noRoute(shelter, 'no_road_access', 'No mapped roads in this area');
+  }
+  const start = attachToRoad(segments, env.homePoint, [env.homePoint], '__home__');
+  if (!start) {
+    return noRoute(shelter, 'no_road_access', `Starting point is more than ${MAX_ROAD_ACCESS_M}m from a mapped road`);
+  }
+  const footprint = env.buildings.find((b) => b.id === shelter.buildingId)?.footprint ?? [];
+  const end = attachToRoad(segments, shelter.position, [shelter.position, ...footprint], '__shelter__');
+  if (!end) {
+    return noRoute(shelter, 'no_road_access', `Shelter building is more than ${MAX_ROAD_ACCESS_M}m from a mapped road`);
   }
 
-  const dist = new Map<string, number>();
-  const prev = new Map<
-    string,
-    { key: string; isFlooded: boolean; isBlocked: boolean; roadName: string; length: number }
-  >();
-  const visited = new Set<string>();
+  const { adjacency, points } = buildAdjacency(segments);
+  const dist = new Map<string, number>([[start.key, 0]]);
+  const prev = new Map<string, { key: string; edge: Edge }>();
+  const heap = new MinHeap();
+  heap.push(start.key, 0);
+  const settled = new Set<string>();
 
-  dist.set(startNode.key, 0);
-
-  while (visited.size < graph.size) {
-    let currKey: string | null = null;
-    let currCost = Infinity;
-    for (const [k, v] of dist.entries()) {
-      if (!visited.has(k) && v < currCost) {
-        currCost = v;
-        currKey = k;
-      }
-    }
-    if (!currKey || currKey === endNode.key) break;
-    visited.add(currKey);
-
-    const currNode = graph.get(currKey);
-    if (!currNode) continue;
-
-    for (const edge of currNode.edges) {
-      if (visited.has(edge.to)) continue;
-      // Heavy hazard penalty makes Dijkstra route around flooded/blocked roads whenever a safe detour exists
-      const penalty = (edge.isBlocked ? 3200 : 0) + (edge.isFlooded ? 1800 : 0);
-      const nextCost = currCost + edge.length + penalty;
+  while (heap.size > 0) {
+    const current = heap.pop()!;
+    if (settled.has(current.key)) continue;
+    settled.add(current.key);
+    if (current.key === end.key) break;
+    for (const edge of adjacency.get(current.key) ?? []) {
+      if (settled.has(edge.to)) continue;
+      const penalty = (edge.isBlocked ? BLOCKED_PENALTY : 0) + (edge.isFlooded ? FLOODED_PENALTY : 0);
+      const nextCost = current.cost + edge.length + penalty;
       if (nextCost < (dist.get(edge.to) ?? Infinity)) {
         dist.set(edge.to, nextCost);
-        prev.set(edge.to, {
-          key: currKey,
-          isFlooded: edge.isFlooded,
-          isBlocked: edge.isBlocked,
-          roadName: edge.roadName,
-          length: edge.length,
-        });
+        prev.set(edge.to, { key: current.key, edge });
+        heap.push(edge.to, nextCost);
       }
     }
   }
 
-  if (!prev.has(endNode.key) && startNode.key !== endNode.key) {
-    const directDist = Math.round(distance2D(env.homePoint, shelter.position));
-    return {
-      shelterId: shelter.id,
-      shelterName: shelter.name,
-      reachable: false,
-      compromised: true,
-      path: [env.homePoint, shelter.position],
-      distanceMeters: directDist,
-      estimatedMinutesWalk: Math.max(3, Math.round(directDist / 65)),
-      estimatedMinutesDrive: Math.max(2, Math.round(directDist / 220)),
-      floodedSegments: 1,
-      blockedSegments: disaster.blockedRoadIds.length > 0 ? 1 : 0,
-      warningReason: 'No connected dry road path available',
-    };
+  if (start.key !== end.key && !prev.has(end.key)) {
+    return noRoute(shelter, 'no_connected_route', 'Mapped roads do not connect the starting point to this shelter');
   }
 
-  const pathPoints: Point2D[] = [shelter.position];
-  let totalMeters = distance2D(endNode.point, shelter.position);
+  const roadPath: Point2D[] = [];
+  let totalMeters = start.accessMeters + end.accessMeters;
   let floodedSegments = 0;
   let blockedSegments = 0;
   const hazardRoads = new Set<string>();
-
-  let walkKey = endNode.key;
-  while (walkKey !== startNode.key) {
-    const node = graph.get(walkKey);
-    if (node) pathPoints.push(node.point);
+  let walkKey = end.key;
+  roadPath.push(points.get(walkKey) ?? end.roadPoint);
+  while (walkKey !== start.key) {
     const step = prev.get(walkKey);
     if (!step) break;
-    totalMeters += step.length;
-    if (step.isFlooded) {
+    totalMeters += step.edge.length;
+    const label = step.edge.roadName || 'an unnamed road';
+    if (step.edge.isFlooded) {
       floodedSegments++;
-      hazardRoads.add(step.roadName);
+      hazardRoads.add(label);
     }
-    if (step.isBlocked) {
+    if (step.edge.isBlocked) {
       blockedSegments++;
-      hazardRoads.add(step.roadName);
+      hazardRoads.add(label);
     }
     walkKey = step.key;
+    roadPath.push(points.get(walkKey) ?? start.roadPoint);
   }
-
-  pathPoints.push(startNode.point);
-  pathPoints.push(env.homePoint);
-  pathPoints.reverse();
-  totalMeters += distance2D(env.homePoint, startNode.point);
+  roadPath.reverse();
+  const path = [env.homePoint, ...roadPath, shelter.position].filter(
+    (p, i, all) => i === 0 || distance2D(p, all[i - 1]) > 1e-6
+  );
 
   const congestionMultiplier = 1 + Math.max(0, disaster.trafficDensity - 0.5) * 1.4 + (blockedSegments > 0 ? 0.9 : 0);
-  const compromised = floodedSegments > 0 || blockedSegments > 0;
+  const disrupted = floodedSegments > 0 || blockedSegments > 0;
   const roundedMeters = Math.round(totalMeters);
+  const hazardList = Array.from(hazardRoads).slice(0, 2).join(', ');
 
   let warningReason: string | undefined;
   if (blockedSegments > 0 && floodedSegments > 0) {
-    warningReason = `Route crosses flooded and blocked corridors (${Array.from(hazardRoads).slice(0, 2).join(', ')})`;
+    warningReason = `Route crosses flooded and blocked roads (${hazardList})`;
   } else if (blockedSegments > 0) {
-    warningReason = `Road blockage along ${Array.from(hazardRoads).slice(0, 2).join(', ')}`;
+    warningReason = `Road blockage along ${hazardList}`;
   } else if (floodedSegments > 0) {
-    warningReason = `Standing water above 0.25m on ${Array.from(hazardRoads).slice(0, 2).join(', ')}`;
+    warningReason = `Standing water above 0.25m on ${hazardList}`;
   }
 
   return {
     shelterId: shelter.id,
     shelterName: shelter.name,
-    reachable: !compromised,
-    compromised,
-    path: pathPoints,
+    status: disrupted ? 'disrupted' : 'clear',
+    reachable: !disrupted,
+    compromised: disrupted,
+    path,
     distanceMeters: roundedMeters,
     estimatedMinutesWalk: Math.max(2, Math.round(roundedMeters / 72)),
     estimatedMinutesDrive: Math.max(1, Math.round((roundedMeters / 250) * congestionMultiplier)),
@@ -280,17 +296,22 @@ export function evaluateEvacuationRoute(
   };
 }
 
+const STATUS_RANK: Record<RouteStatus, number> = {
+  clear: 0,
+  disrupted: 1,
+  no_connected_route: 2,
+  no_road_access: 3,
+};
+
 /**
- * Evaluates routes to all relief centres and sorts safest & closest first.
+ * Evaluates routes to all shelters: clear routes first, then disrupted, then shelters with no
+ * road path; shorter distances first within each group.
  */
-export function evaluateAllReliefRoutes(
-  env: GeoEnvironment,
-  disaster: DisasterState
-): RouteEvaluation[] {
+export function evaluateAllReliefRoutes(env: GeoEnvironment, disaster: DisasterState): RouteEvaluation[] {
   return env.reliefCentres
     .map((shelter) => evaluateEvacuationRoute(env, shelter, disaster))
     .sort((a, b) => {
-      if (a.compromised !== b.compromised) return a.compromised ? 1 : -1;
-      return a.distanceMeters - b.distanceMeters;
+      if (a.status !== b.status) return STATUS_RANK[a.status] - STATUS_RANK[b.status];
+      return (a.distanceMeters ?? Infinity) - (b.distanceMeters ?? Infinity);
     });
 }

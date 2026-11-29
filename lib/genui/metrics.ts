@@ -1,5 +1,5 @@
 import type { MetricKey } from './catalog';
-import type { RouteEvaluation } from '../geospatial/types';
+import type { RouteEvaluation, RouteStatus } from '../geospatial/types';
 
 /** Deterministic simulation state that SimulationMetrics and route facts bind to. */
 export interface SimulationSnapshot {
@@ -48,6 +48,14 @@ export function routeFor(snapshot: SimulationSnapshot, shelterId: string | null)
   );
 }
 
+/** Plain-language route status; only `clear` means no simulated disruption was found. */
+export const ROUTE_STATUS_TEXT: Record<RouteStatus, string> = {
+  clear: 'No simulated disruption',
+  disrupted: 'Disrupted',
+  no_connected_route: 'No connected road route',
+  no_road_access: 'No road access',
+};
+
 function band(value: number, bands: ReadonlyArray<[number, string]>, top: string): string {
   return bands.find(([limit]) => value < limit)?.[1] ?? top;
 }
@@ -84,25 +92,14 @@ export function readMetric(key: MetricKey, snapshot: SimulationSnapshot, shelter
       const route = routeFor(snapshot, shelterId);
       if (!route) return { key, label, value: 'No mapped route' };
       if (key === 'route_status') {
-        return route.compromised
-          ? {
-              key,
-              label,
-              value: 'Disrupted',
-              note: route.warningReason,
-              status: 'caution',
-            }
-          : {
-              key,
-              label,
-              value: 'No simulated disruption',
-              note: 'Real conditions unknown',
-              status: 'clear',
-            };
+        return route.status === 'clear'
+          ? { key, label, value: ROUTE_STATUS_TEXT.clear, note: 'Real conditions unknown', status: 'clear' }
+          : { key, label, value: ROUTE_STATUS_TEXT[route.status], note: route.warningReason, status: 'caution' };
       }
-      if (key === 'route_distance') return { key, label, value: formatDistance(route.distanceMeters) };
-      if (key === 'route_walk_time') return { key, label, value: `${route.estimatedMinutesWalk} min` };
-      return { key, label, value: `${route.estimatedMinutesDrive} min` };
+      const minutes = key === 'route_walk_time' ? route.estimatedMinutesWalk : route.estimatedMinutesDrive;
+      const value = key === 'route_distance' ? route.distanceMeters : minutes;
+      if (value === null) return { key, label, value: 'No road route', note: route.warningReason };
+      return { key, label, value: key === 'route_distance' ? formatDistance(value) : `${value} min` };
     }
   }
 }

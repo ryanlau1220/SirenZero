@@ -6,7 +6,7 @@ export interface GuidedRequest {
   action: 'start' | 'respond' | 'report';
   locationContext: { name: string; majorRoads: string[] };
   profile: HouseholdProfile;
-  history: RehearsalTurn[];
+  history: ReadonlyArray<Pick<RehearsalTurn, 'role'>>;
 }
 
 /** Prewritten, general visual aids. They do not assess the resident's decisions. */

@@ -55,7 +55,11 @@ export default function ShelterInspector({
         <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 font-mono tabular-nums">
           <span>{environment.buildings.length} buildings</span>
           <span aria-hidden="true" className="text-slate-300">·</span>
-          <span>{environment.reliefCentres.length} simulated shelters</span>
+          <span>
+            {environment.reliefCentres.length > 0
+              ? `${environment.reliefCentres.length} simulated shelters`
+              : 'No mapped public buildings to use as shelters'}
+          </span>
           {disasterState.floodDepth > 0 && (
             <>
               <span aria-hidden="true" className="text-slate-300">·</span>
@@ -87,8 +91,9 @@ export default function ShelterInspector({
                 Simulated shelter · not verified
               </div>
               <h2 className="text-sm font-semibold text-slate-900 leading-snug">
-                {selectedShelter.name.replace(/\s*\(PPS\)/gi, '')}
+                {selectedShelter.name}
               </h2>
+              <p className="text-[11px] text-slate-500 leading-snug">{selectedShelter.shelterType}</p>
             </div>
             <button
               type="button"
@@ -104,10 +109,15 @@ export default function ShelterInspector({
             <div>
               <div className="text-slate-500">Simulated route distance</div>
               <div className="font-mono font-medium text-slate-900 tabular-nums">
-                {activeRoute.distanceMeters}m
+                {activeRoute.distanceMeters === null ? 'No road path' : `${activeRoute.distanceMeters}m`}
               </div>
             </div>
-            <p className="text-slate-500 mt-1">Location, availability and route are not verified for emergencies.</p>
+            <p className="text-slate-500 mt-1">
+              Location, availability and route are not verified for emergencies. Elevation is estimated
+              {environment.terrain.method === 'flat-default'
+                ? ' as flat because no waterways are mapped.'
+                : ' from distance to mapped waterways, not measured.'}
+            </p>
           </div>
 
           {/* Explicit status with icon + text (never hue-only) */}
@@ -116,7 +126,9 @@ export default function ShelterInspector({
               <>
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <span className="font-semibold text-amber-800">Route disrupted: </span>
+                  <span className="font-semibold text-amber-800">
+                    {activeRoute.status === 'disrupted' ? 'Route disrupted: ' : 'No simulated route: '}
+                  </span>
                   <span className="text-slate-600">
                     {activeRoute.warningReason || 'Hazard along primary corridor.'}
                   </span>
@@ -152,7 +164,7 @@ export default function ShelterInspector({
                         : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
-                    {route.shelterName.replace(' (PPS)', '')}
+                    {route.shelterName}
                   </button>
                 );
               })}
