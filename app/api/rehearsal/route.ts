@@ -401,7 +401,7 @@ ${surfaceInstruction('report')}`;
       const ui = json && typeof json === 'object' ? (json as { ui?: unknown }).ui : undefined;
       const finalized = finalizeRehearsalResult(body, { ...validated.data, ui });
       if (finalized.issues.length > 0) {
-        console.warn('Generative UI components rejected', { model, issues: finalized.issues.slice(0, 8) });
+        console.warn('Generative UI output adjusted by validation', { model, issues: finalized.issues.slice(0, 8) });
       }
       return { result: finalized.result, source: 'ai' };
     } catch (err) {

@@ -10,7 +10,7 @@ import { composeChecklistDecision, resolveAction } from './actions';
 import { buildSurfaceSchema } from './agent';
 import { GENUI_CATALOG_ID, PHASE_COMPONENTS, type GenUIContext, type GenUIComponent } from './catalog';
 import { ROUTE_STATUS_TEXT, readMetric, type SimulationSnapshot } from './metrics';
-import { cleanText, normalizeChoices, parseSurface, toWireSurface } from './validate';
+import { cleanText, normalizeChoices, parseSurface, toWireSurface, withoutMeasurements } from './validate';
 
 const ctx: GenUIContext = {
   phase: 'step',
@@ -130,10 +130,31 @@ test('model text may not state depths or distances', () => {
     ],
   }, ctx);
   const flow = components[0] as Extract<GenUIComponent, { type: 'FlowDiagram' }>;
-  assert.deepEqual(flow.steps.map((s) => s.label), ['Leave within 15 minutes', 'Check on neighbours']);
-  assert.equal(flow.steps[0].detail, '');
-  assert.deepEqual(flow.steps[0].focus, { kind: 'road', roadName: 'Persiaran Budiman' });
-  assert.equal(flow.steps[1].focus, null);
+  assert.deepEqual(flow.steps.map((s) => s.label), ['Wade through water', 'Leave within 15 minutes', 'Check on neighbours']);
+  assert.equal(flow.steps[1].detail, '', 'text that no longer stands alone is dropped');
+  assert.deepEqual(flow.steps[1].focus, { kind: 'road', roadName: 'Persiaran Budiman' });
+  assert.equal(flow.steps[2].focus, null);
+  assert.equal(JSON.stringify(components).match(/\d\s?m\b/), null);
+
+  assert.equal(withoutMeasurements('Water rises to 1.4m'), 'Water rises');
+  assert.equal(withoutMeasurements('1.4 m of water floods the street'), 'Water floods the street');
+  assert.equal(withoutMeasurements('1.25–1.85m surge on Jalan Makmur'), 'Surge on Jalan Makmur');
+  assert.equal(withoutMeasurements('Water 0.8 m deep at the junction'), 'Water at the junction');
+  assert.equal(withoutMeasurements('Floodwater reaches 1.4 m'), '');
+  assert.equal(withoutMeasurements('Jalan Sri Muda 25/1 congested'), 'Jalan Sri Muda 25/1 congested');
+});
+
+test('a measurement in one timeline event no longer discards the whole timeline', () => {
+  const { components, issues } = parseSurface({ components: [
+    { id: 't', component: { ScenarioTimeline: { title: 'So far', events: [
+      { id: 'e1', timeLabel: 'Turn 1', label: 'Warning issued', detail: 'Packed early.', kind: 'decision', decisionTurn: 1 },
+      { id: 'e2', timeLabel: 'Now', label: 'Water rises to 1.4 m', detail: '', kind: 'escalation', decisionTurn: 0 },
+    ] } } },
+  ] }, ctx);
+  const timeline = components[0] as Extract<GenUIComponent, { type: 'ScenarioTimeline' }>;
+  assert.deepEqual(timeline.events.map((e) => e.label), ['Warning issued', 'Water rises']);
+  assert.ok(issues.includes('ScenarioTimeline.event.label:measurement_removed'));
+  assert.deepEqual(parseSurface(toWireSurface(components), ctx).components, components);
 });
 
 test('phase rules, limits and recorded decisions are enforced', () => {

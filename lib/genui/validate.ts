@@ -44,8 +44,22 @@ const MARKUP_TAG = /<\/?[a-z!][^<>]*>/gi;
 const FORMAT_CHARS = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const MARKDOWN_MARKS = /\*\*|__|`+/g;
+const NUMBER = String.raw`\d(?:[\d.,]*\d)?`;
+const UNIT = String.raw`(?:mm|cm|km|m|metres?|meters?|ft|feet)(?![a-z0-9])`;
 /** Depths and distances are simulation outputs, so model-written text may not state them. */
-const MEASUREMENT = /\d(?:[\d.,]*\d)?\s?(?:mm|cm|km|m|metres?|meters?|ft|feet)(?![a-z0-9])/i;
+const MEASUREMENT = new RegExp(`${NUMBER}\\s?${UNIT}`, 'i');
+const CONNECTORS = 'up to|from|to|of|at|about|around|over|above|below|under|nearly|almost|roughly|approximately|by';
+/** A depth or distance (or range) with the words that only make sense alongside it. */
+const MEASUREMENT_PHRASE = new RegExp(
+  `(?:\\b(?:${CONNECTORS})\\s+)?[~≈]?${NUMBER}(?:\\s?(?:-|–|to)\\s?${NUMBER})?\\s?${UNIT}(?:\\s+(?:deep|high|long|away))?`,
+  'gi'
+);
+const EDGE_CONNECTORS = new RegExp(
+  `^(?:(?:${CONNECTORS})\\b\\s*|[-–,;:]\\s*)+|(?:\\s*[-–,;:]|\\s+(?:${CONNECTORS}))+(?=[.!?]?$)`,
+  'gi'
+);
+/** Endings that show the sentence depended on the removed measurement. */
+const DANGLING_END = /\b(?:a|an|the|is|are|was|were|be|reach(?:es|ing)?|hits?|exceeds?|nears?|with|and)[.!?]?$/i;
 
 function isRecord(value: unknown): value is Data {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -76,12 +90,31 @@ export function cleanText(value: unknown, max: number): string {
 /** Records why part of a component was dropped, as a short code without model text. */
 type Note = (code: string) => void;
 
-/** Model-written text that must not state simulation measurements. */
+/**
+ * Removes stated depths and distances, e.g. "Water rises to 1.4 m" becomes "Water rises".
+ * Returns '' when the rest no longer stands on its own, e.g. "Floodwater reaches 1.4 m".
+ */
+export function withoutMeasurements(text: string): string {
+  if (!MEASUREMENT.test(text)) return text;
+  const rest = text
+    .replace(MEASUREMENT_PHRASE, ' ')
+    .replace(/\(\s*\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;:!?)])/g, '$1')
+    .trim()
+    .replace(EDGE_CONNECTORS, '')
+    .trim();
+  if (!rest || MEASUREMENT.test(rest) || rest.split(' ').length < 2 || DANGLING_END.test(rest)) return '';
+  return /^[A-Z\d~≈]/.test(text) ? rest.charAt(0).toUpperCase() + rest.slice(1) : rest;
+}
+
+/** Model-written text, which may not state simulation measurements. */
 function modelText(value: unknown, max: number, note?: Note, where?: string): string {
   const text = cleanText(value, max);
   if (!MEASUREMENT.test(text)) return text;
-  if (note && where) note(`${where}:measurement`);
-  return '';
+  const rest = withoutMeasurements(text);
+  if (note && where) note(`${where}:${rest ? 'measurement_removed' : 'measurement'}`);
+  return rest;
 }
 
 /** Like modelText, but a missing value is also noted because the item will be dropped. */

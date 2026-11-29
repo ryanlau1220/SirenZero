@@ -32,6 +32,7 @@ const object = (properties: Record<string, Schema>, description?: string): Schem
 const array = (items: Schema, description: string): Schema => ({ type: Type.ARRAY, items, description });
 
 const TITLE = text('Short heading, at most 6 words.');
+const NO_NUMBERS = 'Describe water and distances in words, never with numbers.';
 const ITEM_ID = text('Short unique id, lowercase letters, digits and hyphens.');
 const CHOICE_REF = text('Id of one of this turn\'s choices, or empty string.');
 const SHELTER_REF = text('Id of one simulated shelter, or empty string.');
@@ -60,7 +61,7 @@ const COMPONENT_SCHEMAS: Record<GenUIComponentType, Schema> = {
         object({
           id: ITEM_ID,
           parentId: text('Id of the parent node; empty string only for the first (root) node.'),
-          label: text('Question, option or possible consequence (max 12 words).'),
+          label: text(`Question, option or possible consequence (max 12 words). ${NO_NUMBERS}`),
           detail: text('Optional nuance (max 20 words) or empty string.'),
           tone: choice(TONES, 'neutral, caution or critical.'),
           choiceId: CHOICE_REF,
@@ -76,7 +77,7 @@ const COMPONENT_SCHEMAS: Record<GenUIComponentType, Schema> = {
       steps: array(
         object({
           id: ITEM_ID,
-          label: text('Action, at most 8 words.'),
+          label: text(`Action, at most 8 words. ${NO_NUMBERS}`),
           detail: text('Why this step comes here (max 18 words) or empty string.'),
           status: choice(FLOW_STATUSES, 'done, now, next or blocked.'),
           mapFocus: MAP_FOCUS,
@@ -116,8 +117,8 @@ const COMPONENT_SCHEMAS: Record<GenUIComponentType, Schema> = {
         object({
           id: ITEM_ID,
           timeLabel: text('Relative time such as "Turn 1", "Now" or "Next".'),
-          label: text('What happened or may happen (max 12 words). For decision events, the situation the decision answered.'),
-          detail: text('One-line reflection on what it protected or risked (max 20 words), not a restatement; or empty string.'),
+          label: text(`What happened or may happen (max 12 words), e.g. "Water reaches doorsteps". For decision events, the situation the decision answered. ${NO_NUMBERS}`),
+          detail: text(`One-line reflection on what it protected or risked (max 20 words), not a restatement; or empty string. ${NO_NUMBERS}`),
           kind: choice(TIMELINE_KINDS, 'alert, decision, escalation or next.'),
           decisionTurn: {
             type: Type.INTEGER,
