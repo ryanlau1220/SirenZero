@@ -1,3 +1,5 @@
+import { toWireSurface } from '../genui/validate';
+import type { GenUIComponent, GenUIWireSurface } from '../genui/catalog';
 import type { HouseholdProfile, RehearsalReport, RehearsalTurn, SceneDirective } from '../geospatial/types';
 
 export interface GuidedRequest {
@@ -5,6 +7,58 @@ export interface GuidedRequest {
   locationContext: { name: string; majorRoads: string[] };
   profile: HouseholdProfile;
   history: RehearsalTurn[];
+}
+
+/** Prewritten, general visual aids. They do not assess the resident's decisions. */
+function guidedSurface(turn: number, profile: HouseholdProfile): GenUIWireSurface {
+  const conditions: GenUIComponent = {
+    id: 'guided-conditions',
+    type: 'SimulationMetrics',
+    title: 'Simulated conditions',
+    metrics: turn === 1 ? ['flood_depth', 'rain_intensity', 'route_status'] : ['flood_depth', 'blocked_roads', 'route_status'],
+    shelterId: null,
+    why: 'These readings come from the simulation and change as the scenario develops.',
+  };
+  if (turn === 2) {
+    return toWireSurface([
+      conditions,
+      {
+        id: 'guided-order',
+        type: 'FlowDiagram',
+        title: 'A general order of actions',
+        steps: [
+          { id: 'informed', label: 'Check official updates', detail: 'Rely on official channels, not rumours.', status: 'now', focus: null },
+          { id: 'people', label: 'Agree who needs help', detail: 'Consider anyone with limited mobility or medication needs.', status: 'next', focus: null },
+          { id: 'water', label: 'Avoid floodwater on any route', detail: 'Moving water can hide hazards.', status: 'next', focus: { kind: 'river' } },
+          { id: 'early', label: 'Move early if advised', detail: 'Leaving early avoids decisions under pressure.', status: 'next', focus: null },
+        ],
+      },
+    ]);
+  }
+  const items =
+    turn === 1
+      ? [
+          'Check official warnings together',
+          profile.hasEmergencyKit ? 'Check your grab-bag and documents' : 'Pack documents, medicines and water',
+          profile.hasElderlyOrChildren ? 'Plan help for older relatives or children' : 'Ask whether anyone nearby needs help',
+          profile.transportMode === 'on_foot' ? 'Plan a walking route away from low streets' : 'Decide early whether to move your vehicle',
+        ]
+      : [
+          'Charge phones and a power bank',
+          'Share your plan with someone outside the area',
+          'Keep a torch and radio within reach',
+          'Agree a meeting point if you are separated',
+        ];
+  return toWireSurface([
+    conditions,
+    {
+      id: 'guided-checklist',
+      type: 'InteractiveChecklist',
+      title: turn === 1 ? 'Before you decide' : 'Staying connected',
+      items: items.map((label, index) => ({ id: `item-${index + 1}`, label, detail: '' })),
+      allowSubmit: true,
+    },
+  ]);
 }
 
 export function createGuidedFallback(request: GuidedRequest) {
@@ -48,5 +102,6 @@ export function createGuidedFallback(request: GuidedRequest) {
       { id: 'contact', label: 'Contact your household members', detail: 'Discuss a meeting point and alternative arrangements.' },
     ],
     sceneDirective,
+    ui: guidedSurface(turn, profile),
   };
 }

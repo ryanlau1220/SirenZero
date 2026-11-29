@@ -1,3 +1,5 @@
+import type { GenUIComponentType, GenUISurface } from '../genui/catalog';
+
 export interface LatLon {
   lat: number;
   lon: number;
@@ -146,6 +148,9 @@ export interface PreparednessGap {
   actionItem: string;
 }
 
+/** How a decision was made: a listed choice, typed text, or a generative UI component. */
+export type DecisionSource = 'choice' | 'custom' | GenUIComponentType;
+
 export interface RehearsalTurn {
   id: string;
   stepNumber: number;
@@ -157,7 +162,10 @@ export interface RehearsalTurn {
   consequence?: string;
   choices?: RehearsalChoice[];
   selectedChoiceLabel?: string;
+  decisionSource?: DecisionSource;
   sceneDirective?: SceneDirective;
+  /** Validated generative UI composed for this turn. */
+  ui?: GenUISurface;
 }
 
 export interface RehearsalReport {
@@ -165,6 +173,7 @@ export interface RehearsalReport {
   strengths: string[];
   gaps: PreparednessGap[];
   householdChecklist: string[];
+  ui?: GenUISurface;
 }
 
 export interface CameraPreset {

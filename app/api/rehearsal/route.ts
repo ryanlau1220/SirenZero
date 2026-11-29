@@ -1,7 +1,11 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
+import { GENUI_SYSTEM_GUIDE, buildSurfaceSchema, surfaceInstruction } from '@/lib/genui/agent';
+import { isGenUIComponentType } from '@/lib/genui/catalog';
+import { parseSurface, toWireSurface } from '@/lib/genui/validate';
 import { createGuidedFallback } from '@/lib/rehearsal/guidedFallback';
-import { partialJsonString } from '@/lib/rehearsal/stream';
+import { finalizeRehearsalResult, requestGenUIContext } from '@/lib/rehearsal/response';
+import { partialJsonArrayItems, partialJsonString } from '@/lib/rehearsal/stream';
 import type {
   DisasterState,
   HouseholdProfile,
@@ -22,6 +26,12 @@ function getGeminiClient(): GoogleGenAI | null {
 }
 
 type StreamEmitter = (event: string, data: unknown) => void;
+
+const FIRST_CHUNK_TIMEOUT_MS = 12000;
+const STREAM_IDLE_TIMEOUT_MS = 8000;
+const ATTEMPT_TIMEOUT_MS = 24000;
+const ROUTE_BUDGET_MS = 42000;
+const MIN_ATTEMPT_MS = 6000;
 
 function eventResponse(run: (emit: StreamEmitter) => Promise<unknown>) {
   const encoder = new TextEncoder();
@@ -61,6 +71,7 @@ interface RehearsalRequestBody {
     exposedBuildings: number;
     floodedRoads: number;
     nearestRouteSummary: string;
+    routeOptions?: Array<{ shelterId: string; shelterName: string; distanceMeters?: number; compromised: boolean; warningReason?: string }>;
   };
   disasterState: DisasterState;
   profile: HouseholdProfile;
@@ -100,7 +111,7 @@ const STEP_RESPONSE_SCHEMA = {
       items: {
         type: Type.OBJECT,
         properties: {
-          id: { type: Type.STRING },
+          id: { type: Type.STRING, description: 'Short unique id such as "a", "b" or "c".' },
           label: { type: Type.STRING, description: 'Short concrete action (4-9 words).' },
           detail: { type: Type.STRING, description: 'Brief nuance or trade-off (max 14 words).' },
         },
@@ -130,8 +141,10 @@ const STEP_RESPONSE_SCHEMA = {
       },
       required: ['setFloodDepth', 'blockRoadName', 'highlightShelterId', 'rainIntensity'],
     },
+    ui: buildSurfaceSchema('step'),
   },
-  required: ['alertLevel', 'sirenTitle', 'critique', 'consequence', 'narrative', 'choices', 'sceneDirective'],
+  required: ['alertLevel', 'sirenTitle', 'critique', 'consequence', 'narrative', 'choices', 'sceneDirective', 'ui'],
+  propertyOrdering: ['alertLevel', 'sirenTitle', 'critique', 'consequence', 'narrative', 'choices', 'sceneDirective', 'ui'],
 };
 
 const REPORT_RESPONSE_SCHEMA = {
@@ -177,8 +190,10 @@ const REPORT_RESPONSE_SCHEMA = {
       items: { type: Type.STRING },
       description: '5 practical, neighbourhood-specific items tailored to this household profile and local relief centres.',
     },
+    ui: buildSurfaceSchema('report'),
   },
-  required: ['readinessSummary', 'strengths', 'gaps', 'householdChecklist'],
+  required: ['readinessSummary', 'strengths', 'gaps', 'householdChecklist', 'ui'],
+  propertyOrdering: ['readinessSummary', 'strengths', 'gaps', 'householdChecklist', 'ui'],
 };
 
 export async function POST(req: NextRequest) {
@@ -195,7 +210,7 @@ export async function POST(req: NextRequest) {
   }
   const ai = getGeminiClient();
   if (!ai) {
-    const result = { result: createGuidedFallback(body), source: 'guided' };
+    const result = { result: finalizeRehearsalResult(body, createGuidedFallback(body)).result, source: 'guided' };
     if (req.headers.get('accept')?.includes('text/event-stream')) {
       return eventResponse(async (emit) => { emit('phase', { message: 'AI is unavailable. Preparing guided practice.' }); return result; });
     }
@@ -212,7 +227,21 @@ Rules:
 - Discuss possible risks and trade-offs, not definitive outcomes. Never claim a choice saved anyone, that a route is safe, or that rescue will arrive. Do not invent what the household did or possessed.
 - Challenge assumptions constructively (e.g., driving into ankle-deep moving floodwater, delaying evacuation to pack non-essentials, forgetting elderly mobility or power/comms outages, or assuming the closest road is passable).
 - Keep language crisp and focus on established general preparedness practices. Do not claim guidance was verified against an authority.
-- Never claim this is a live real-time emergency prediction or certified navigation tool; keep tone focused on rehearsal and readiness.`;
+- Never claim this is a live real-time emergency prediction or certified navigation tool; keep tone focused on rehearsal and readiness.
+
+${GENUI_SYSTEM_GUIDE}`;
+
+  const routeStatusLine = (Array.isArray(locationContext.routeOptions) ? locationContext.routeOptions : [])
+    .filter((route) => typeof route?.shelterId === 'string' && typeof route.shelterName === 'string')
+    .slice(0, 6)
+    .map((route) => {
+      const distance = typeof route.distanceMeters === 'number' && Number.isFinite(route.distanceMeters) ? ` ~${Math.round(route.distanceMeters)}m,` : '';
+      const status = route.compromised === true
+        ? `disrupted (${typeof route.warningReason === 'string' && route.warningReason ? route.warningReason.slice(0, 120) : 'flooded or blocked'})`
+        : 'no simulated disruption';
+      return `${route.shelterName} [id=${route.shelterId}]:${distance} ${status}`;
+    })
+    .join('; ') || 'not supplied';
 
   const contextBlock = `
 NEIGHBOURHOOD CONTEXT:
@@ -223,6 +252,7 @@ NEIGHBOURHOOD CONTEXT:
 - Simulated shelter placeholders (not verified PPS): ${locationContext.reliefCentres.map((s) => `${s.name} [id=${s.id}]`).join('; ') || 'none'}
 - Current 3D Simulation State: floodDepth=${disasterState.floodDepth}m, blockedRoads=${disasterState.blockages.map((b) => b.roadName).join(', ') || 'none'}, exposedBuildings=${locationContext.exposedBuildings}, floodedRoads=${locationContext.floodedRoads}
 - Route Status: ${locationContext.nearestRouteSummary}
+- Simulated route status per shelter (before this turn's scene update): ${routeStatusLine}
 
 HOUSEHOLD PROFILE:
 - Household Size: ${profile.householdSize}
@@ -233,11 +263,19 @@ HOUSEHOLD PROFILE:
 SCENARIO THEME: ${scenarioTheme}
 `;
 
+  // Only component type names are read from the client-supplied history.
+  const componentsShown = (turn: RehearsalTurn) => {
+    const components = Array.isArray(turn.ui?.components) ? turn.ui.components : [];
+    const types = components.map((component) => component?.type).filter(isGenUIComponentType);
+    return types.length > 0 ? ` (visual guide: ${types.join(', ')})` : '';
+  };
+  const decisionVia = (turn: RehearsalTurn) =>
+    turn.decisionSource && isGenUIComponentType(turn.decisionSource) ? ` via ${turn.decisionSource}` : '';
   const transcript = history
     .map((t) =>
       t.role === 'agent'
-        ? `[Turn ${t.stepNumber} - SirenZero (${t.alertLevel ?? 'Alert'})]: ${t.sirenTitle ?? ''} — ${t.narrative}`
-        : `[User Decision]: ${t.selectedChoiceLabel || t.narrative}`
+        ? `[Turn ${t.stepNumber} - SirenZero (${t.alertLevel ?? 'Alert'})]: ${t.sirenTitle ?? ''} — ${t.narrative}${componentsShown(t)}`
+        : `[User Decision for Turn ${t.stepNumber}${decisionVia(t)}]: ${t.selectedChoiceLabel || t.narrative}`
     )
     .join('\n');
 
@@ -247,7 +285,8 @@ SCENARIO THEME: ${scenarioTheme}
   if (action === 'start') {
     prompt = `${contextBlock}
 Initiate Turn 1 of a 3-turn hypothetical disaster rehearsal for this neighbourhood.
-Set a clearly simulated initial warning, set floodDepth to around 0.65m–0.95m (or block 1 road if road disruption), optionally highlight a simulated shelter id, and present 3 nuanced choices for the resident's first response. Set critique and consequence to empty strings on Turn 1.`;
+Set a clearly simulated initial warning, set floodDepth to around 0.65m–0.95m (or block 1 road if road disruption), optionally highlight a simulated shelter id, and present 3 nuanced choices for the resident's first response. Set critique and consequence to empty strings on Turn 1.
+${surfaceInstruction('start')}`;
   } else if (action === 'respond') {
     const nextTurnNum = history.filter((h) => h.role === 'agent').length + 1;
     prompt = `${contextBlock}
@@ -260,7 +299,8 @@ LATEST USER DECISION:
 Respond as Turn ${nextTurnNum} of 3:
 1. Directly critique the user's decision based on their household profile and the simulated road and water conditions.
 2. Escalate the hypothetical scenario realistically (e.g. water rising further to 1.25m–1.85m, or a named arterial road becoming blocked/congested, or shelter access changing).
-3. Provide 3 new nuanced choices for the next immediate action.`;
+3. Provide 3 new nuanced choices for the next immediate action.
+4. ${surfaceInstruction('respond')}`;
   } else {
     schema = REPORT_RESPONSE_SCHEMA;
     prompt = `${contextBlock}
@@ -268,17 +308,36 @@ COMPLETE REHEARSAL TRANSCRIPT:
 ${transcript}
 ${userDecision ? `FINAL USER DECISION: "${userDecision}"` : ''}
 
-Generate the personalized Preparedness Gap Report & Household Action Plan based specifically on the decisions made during this rehearsal and the household profile. Refer to simulated locations only as exercise placeholders; recommend checking official information for actual shelters and routes.`;
+Generate the personalized Preparedness Gap Report & Household Action Plan based specifically on the decisions made during this rehearsal and the household profile. Refer to simulated locations only as exercise placeholders; recommend checking official information for actual shelters and routes.
+${surfaceInstruction('report')}`;
   }
+
+  // Components streamed before the result are validated without choice links; the
+  // browser renders them read-only until the complete, fully validated result arrives.
+  const previewContext = requestGenUIContext(body);
 
   const run = async (emit: StreamEmitter) => {
   // Only models compatible with this text and structured-output workflow belong here.
   const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'] as const;
+  // Stay inside the browser's 50 s request budget so it receives guided practice, not a timeout.
+  const deadline = Date.now() + ROUTE_BUDGET_MS;
 
   for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
     const model = modelsToTry[attempt];
+    const remaining = deadline - Date.now();
+    if (remaining < MIN_ATTEMPT_MS) break;
     emit('phase', { message: attempt === 0 ? 'Connecting to the rehearsal guide.' : 'Trying another available model.', attempt: attempt + 1 });
     emit('preview', { text: '' });
+    emit('surface', { components: [] });
+    // Abort when the model is slow to start or stalls mid-stream, not merely because the
+    // structured response (narrative plus visual guide) takes a few seconds to complete.
+    const stall = new AbortController();
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const armStallTimer = (ms: number) => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => stall.abort(new DOMException('Model stream stalled', 'TimeoutError')), ms);
+    };
+    armStallTimer(FIRST_CHUNK_TIMEOUT_MS);
     try {
       const config: {
         systemInstruction: string;
@@ -290,7 +349,7 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
         systemInstruction,
         responseMimeType: 'application/json',
         responseSchema: schema,
-        abortSignal: AbortSignal.any([req.signal, AbortSignal.timeout(12000)]),
+        abortSignal: AbortSignal.any([req.signal, stall.signal, AbortSignal.timeout(Math.min(ATTEMPT_TIMEOUT_MS, remaining))]),
       };
 
       const response = await ai.models.generateContentStream({
@@ -301,14 +360,22 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
 
       let rawText = '';
       let previousPreview = '';
+      let streamedComponents = 0;
       let receiving = false;
       for await (const chunk of response) {
+        armStallTimer(STREAM_IDLE_TIMEOUT_MS);
         const text = chunk.text ?? '';
         if (!text) continue;
         if (!receiving) { emit('phase', { message: 'Receiving the scenario response.' }); receiving = true; }
         rawText += text;
         const preview = partialJsonString(rawText, action === 'report' ? 'readinessSummary' : 'narrative');
         if (preview && preview !== previousPreview) { emit('preview', { text: preview }); previousPreview = preview; }
+        const streamed = partialJsonArrayItems(rawText, ['ui', 'components']);
+        if (streamed.length > streamedComponents) {
+          streamedComponents = streamed.length;
+          if (streamedComponents === 1) emit('phase', { message: 'Composing the visual guide.' });
+          emit('surface', toWireSurface(parseSurface({ components: streamed }, previewContext).components));
+        }
       }
       rawText = rawText.trim();
       if (!rawText) throw new Error('Empty model response');
@@ -318,7 +385,11 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
         ? typeof parsed?.readinessSummary === 'string' && Array.isArray(parsed.strengths) && Array.isArray(parsed.gaps) && Array.isArray(parsed.householdChecklist)
         : typeof parsed?.narrative === 'string' && Array.isArray(parsed.choices) && parsed.choices.length > 0 && parsed.choices.every((choice: unknown) => typeof choice === 'object' && choice !== null && typeof (choice as { label?: unknown }).label === 'string') && parsed.sceneDirective && typeof parsed.sceneDirective === 'object';
       if (!valid) throw new Error('Invalid model response');
-      return { result: parsed, source: 'ai' };
+      const finalized = finalizeRehearsalResult(body, parsed);
+      if (finalized.issues.length > 0) {
+        console.warn('Generative UI components rejected', { model, issues: finalized.issues.slice(0, 8) });
+      }
+      return { result: finalized.result, source: 'ai' };
     } catch (err) {
       if (req.signal.aborted) throw err;
       const msg = err instanceof Error ? err.message : String(err);
@@ -344,12 +415,15 @@ Generate the personalized Preparedness Gap Report & Household Action Plan based 
         continue;
       }
       break;
+    } finally {
+      clearTimeout(stallTimer);
     }
   }
 
   emit('preview', { text: '' });
+  emit('surface', { components: [] });
   emit('phase', { message: 'AI is unavailable. Preparing guided practice.' });
-  return { result: createGuidedFallback(body), source: 'guided' };
+  return { result: finalizeRehearsalResult(body, createGuidedFallback(body)).result, source: 'guided' };
   };
 
   if (req.headers.get('accept')?.includes('text/event-stream')) return eventResponse(run);

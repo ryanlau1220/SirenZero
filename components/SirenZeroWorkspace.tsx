@@ -8,6 +8,7 @@ import RehearsalDrawer from './RehearsalDrawer';
 import ShelterInspector from './ShelterInspector';
 import TopBar from './TopBar';
 import Viewport3D from './Viewport3D';
+import type { MapFocus } from '@/lib/genui/catalog';
 import { CURATED_LOCATIONS } from '@/lib/geospatial/presets';
 import { evaluateAllReliefRoutes } from '@/lib/geospatial/routing';
 import type {
@@ -202,6 +203,30 @@ export default function SirenZeroWorkspace() {
     [environment]
   );
 
+  // Permitted scene updates from generative UI. They move the camera or select a shelter
+  // route; water, rain and road blockages change only through validated scene directives.
+  const handleSceneFocus = useCallback(
+    (focus: MapFocus) => {
+      if (focus.kind === 'shelter') {
+        if (!environment.reliefCentres.some((s) => s.id === focus.shelterId)) return;
+        handleSelectShelter(focus.shelterId);
+      } else if (focus.kind === 'road') {
+        const road = environment.roads.find((r) => r.name.toLowerCase() === focus.roadName.toLowerCase());
+        if (!road?.points.length) return;
+        const point = road.points[Math.floor(road.points.length / 2)];
+        setFocusPoint({ x: point.x, z: point.z });
+      } else if (focus.kind === 'home') {
+        handleSelectHome();
+      } else {
+        setCameraPreset(focus.kind === 'river' ? 'floodzone' : 'overview');
+        setCameraTrigger((n) => n + 1);
+      }
+      // The drawer covers the map on small screens, so reveal the scene that just moved.
+      if (window.matchMedia('(max-width: 639px)').matches) setRehearsalOpen(false);
+    },
+    [environment, handleSelectShelter, handleSelectHome]
+  );
+
   return (
     <div
       className="siren-workspace h-screen w-screen flex flex-col overflow-hidden bg-[#F6F9FC]"
@@ -274,6 +299,7 @@ export default function SirenZeroWorkspace() {
           onClose={() => setRehearsalOpen(false)}
           onApplyDirective={handleApplyDirective}
           onResetScene={handleResetSimulation}
+          onFocusScene={handleSceneFocus}
         />
 
         {!rehearsalOpen && (

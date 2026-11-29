@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -14,13 +14,30 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { resolveAction } from '@/lib/genui/actions';
+import type {
+  DecisionCardsSpec,
+  GenUIAction,
+  GenUIComponent,
+  GenUISource,
+  GenUISurface,
+  MapFocus,
+} from '@/lib/genui/catalog';
+import { shelterDisplayName, type SimulationSnapshot } from '@/lib/genui/metrics';
+import { normalizeChoices, parseSurface } from '@/lib/genui/validate';
 import { sortPreparednessGaps } from '@/lib/rehearsal/engine';
 import { createGuidedFallback } from '@/lib/rehearsal/guidedFallback';
+import { buildGenUIContext, majorRoadNames } from '@/lib/rehearsal/response';
 import { readRehearsalStream } from '@/lib/rehearsal/stream';
+import DecisionDeck from './genui/DecisionDeck';
+import GenUISurfaceView from './genui/GenUISurface';
+import { focusTarget } from './genui/parts';
+import type { GenUIBindings } from './genui/types';
 import ThinkingOrb from './ThinkingOrb';
 import RehearsalVisual from './RehearsalVisual';
 import type {
   AlertLevel,
+  DecisionSource,
   DisasterState,
   GeoEnvironment,
   HouseholdProfile,
@@ -39,7 +56,11 @@ type RehearsalStep = {
   consequence?: string;
   choices?: RehearsalChoice[];
   sceneDirective?: SceneDirective;
+  /** Wire-format surface; validated again here before it reaches state. */
+  ui?: unknown;
 };
+
+type RehearsalReportResponse = Omit<RehearsalReport, 'ui'> & { ui?: unknown };
 
 interface RehearsalDrawerProps {
   open: boolean;
@@ -51,6 +72,8 @@ interface RehearsalDrawerProps {
   onClose: () => void;
   onApplyDirective: (directive: SceneDirective) => void;
   onResetScene: () => void;
+  /** Permitted scene updates from generative UI: camera focus and shelter route selection. */
+  onFocusScene: (focus: MapFocus) => void;
 }
 
 const SCENARIO_THEMES = [
@@ -73,6 +96,14 @@ const SCENARIO_THEMES = [
 
 const MAX_TURNS = 3;
 
+function decisionCardsOf(surface: GenUISurface | undefined): DecisionCardsSpec | null {
+  return surface?.components.find((c): c is DecisionCardsSpec => c.type === 'DecisionCards') ?? null;
+}
+
+function hasVisualAids(surface: GenUISurface | undefined): surface is GenUISurface {
+  return Boolean(surface?.components.some((c) => c.type !== 'DecisionCards'));
+}
+
 function renderAlertIcon(level: AlertLevel | undefined) {
   if (level === 'Danger') {
     return <AlertOctagon className="w-4 h-4 text-red-700 shrink-0" aria-hidden="true" />;
@@ -93,6 +124,7 @@ export default function RehearsalDrawer({
   onClose,
   onApplyDirective,
   onResetScene,
+  onFocusScene,
 }: RehearsalDrawerProps) {
   const [phase, setPhase] = useState<'setup' | 'active' | 'report'>('setup');
   const [profile, setProfile] = useState<HouseholdProfile>({
@@ -111,6 +143,10 @@ export default function RehearsalDrawer({
   const [error, setError] = useState<string | null>(null);
   const [usedGuidedFallback, setUsedGuidedFallback] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [streamSurface, setStreamSurface] = useState<GenUIComponent[]>([]);
+  // A2UI-style data model for rendered surfaces, kept here so it survives closing the drawer.
+  const [surfaceData, setSurfaceData] = useState<Record<string, string[]>>({});
+  const [mapStatus, setMapStatus] = useState('');
   const turnSeqRef = useRef(0);
   const bodyRef = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
@@ -132,6 +168,60 @@ export default function RehearsalDrawer({
     }
   }, [loading, streamPreview]);
 
+  const shelterIds = useMemo(() => environment.reliefCentres.map((s) => s.id), [environment]);
+  const roadNames = useMemo(() => majorRoadNames(environment), [environment]);
+  const shelterNames = useMemo(
+    () => Object.fromEntries(environment.reliefCentres.map((s) => [s.id, shelterDisplayName(s.name)])),
+    [environment]
+  );
+  const snapshot = useMemo<SimulationSnapshot>(
+    () => ({
+      floodDepth: disasterState.floodDepth,
+      rainIntensity: disasterState.rainIntensity,
+      trafficDensity: disasterState.trafficDensity,
+      blockedRoads: disasterState.blockages.length,
+      exposedBuildings,
+      floodedRoads,
+      routes: allRoutes,
+      highlightedShelterId: disasterState.highlightedShelterId,
+    }),
+    [disasterState, exposedBuildings, floodedRoads, allRoutes]
+  );
+  const decisions = useMemo(
+    () => Object.fromEntries(turns.filter((t) => t.role === 'user').map((t) => [t.stepNumber, t.selectedChoiceLabel || t.narrative])),
+    [turns]
+  );
+  const bindingsFor = (choices: readonly RehearsalChoice[] = []): GenUIBindings => ({ snapshot, decisions, choices, shelterNames });
+
+  const surfaceFrom = (
+    raw: unknown,
+    source: GenUISource,
+    phase: 'step' | 'report',
+    history: RehearsalTurn[],
+    choices: RehearsalChoice[] = []
+  ): GenUISurface | undefined => {
+    const ctx = buildGenUIContext({ phase, choiceIds: choices.map((c) => c.id), shelterIds, roadNames, history });
+    const { components } = parseSurface(raw, ctx);
+    return components.length > 0 ? { source, components } : undefined;
+  };
+
+  const buildAgentTurn = (step: RehearsalStep, source: GenUISource, stepNumber: number, history: RehearsalTurn[]): RehearsalTurn => {
+    const choices = normalizeChoices(step.choices);
+    return {
+      id: `agent-${stepNumber}-${++turnSeqRef.current}`,
+      stepNumber,
+      role: 'agent',
+      alertLevel: (step.alertLevel as AlertLevel) || 'Warning',
+      sirenTitle: step.sirenTitle,
+      narrative: step.narrative,
+      critique: step.critique || undefined,
+      consequence: step.consequence || undefined,
+      choices,
+      sceneDirective: step.sceneDirective,
+      ui: surfaceFrom(step.ui, source, 'step', history, choices),
+    };
+  };
+
   const buildLocationContext = () => {
     const primaryRoute = allRoutes[0];
     const nearestRouteSummary = primaryRoute
@@ -147,10 +237,7 @@ export default function RehearsalDrawer({
       region: environment.region,
       homeLabel: environment.homeLabel,
       waterways: environment.waterways.map((w) => w.name),
-      majorRoads: environment.roads
-        .filter((r) => r.roadClass === 'primary' || r.roadClass === 'secondary')
-        .slice(0, 8)
-        .map((r) => r.name),
+      majorRoads: roadNames,
       reliefCentres: environment.reliefCentres.map((s) => ({
         id: s.id,
         name: s.name.replace(/\s*\(PPS\)/gi, ''),
@@ -158,6 +245,13 @@ export default function RehearsalDrawer({
       exposedBuildings,
       floodedRoads,
       nearestRouteSummary,
+      routeOptions: allRoutes.map((route) => ({
+        shelterId: route.shelterId,
+        shelterName: shelterDisplayName(route.shelterName),
+        distanceMeters: route.distanceMeters,
+        compromised: route.compromised,
+        warningReason: route.warningReason,
+      })),
     };
   };
 
@@ -177,6 +271,8 @@ export default function RehearsalDrawer({
     };
     setStreamPhase('Connecting to the rehearsal guide.');
     setStreamPreview('');
+    setStreamSurface([]);
+    const previewContext = buildGenUIContext({ phase: action === 'report' ? 'report' : 'step', shelterIds, roadNames, history });
     try {
       const res = await fetch('/api/rehearsal', {
         method: 'POST',
@@ -196,16 +292,20 @@ export default function RehearsalDrawer({
         const value = data as { message?: string; text?: string; result?: unknown; source?: string };
         if (event === 'phase' && value.message) setStreamPhase(value.message);
         if (event === 'preview') setStreamPreview(value.text ?? '');
+        if (event === 'surface') setStreamSurface(parseSurface(data, previewContext).components);
         if (event === 'result') completed = value;
         if (event === 'error') throw new Error(value.message || 'Rehearsal stream interrupted.');
       });
       if (!completed?.result) throw new Error('Rehearsal stream ended early.');
-      if (completed.source === 'guided') setUsedGuidedFallback(true);
-      return completed.result as RehearsalStep | RehearsalReport;
+      const source: GenUISource = completed.source === 'guided' ? 'guided' : 'ai';
+      if (source === 'guided') setUsedGuidedFallback(true);
+      return { data: completed.result as RehearsalStep | RehearsalReportResponse, source };
     } catch (err) {
       if (err instanceof Error && err.name === 'InvalidRehearsalRequest') throw err;
       setUsedGuidedFallback(true);
-      return createGuidedFallback(payload);
+      return { data: createGuidedFallback(payload) as RehearsalStep | RehearsalReportResponse, source: 'guided' as const };
+    } finally {
+      setStreamSurface([]);
     }
   };
 
@@ -214,19 +314,9 @@ export default function RehearsalDrawer({
     setLoading(true);
     setReport(null);
     try {
-      const step = await callRehearsalApi('start', []) as RehearsalStep;
-      const firstTurn: RehearsalTurn = {
-        id: `agent-1-${++turnSeqRef.current}`,
-        stepNumber: 1,
-        role: 'agent',
-        alertLevel: (step.alertLevel as AlertLevel) || 'Warning',
-        sirenTitle: step.sirenTitle,
-        narrative: step.narrative,
-        critique: step.critique || undefined,
-        consequence: step.consequence || undefined,
-        choices: step.choices || [],
-        sceneDirective: step.sceneDirective,
-      };
+      const { data, source } = await callRehearsalApi('start', []);
+      const step = data as RehearsalStep;
+      const firstTurn = buildAgentTurn(step, source, 1, []);
       setTurns([firstTurn]);
       setPhase('active');
       if (step.sceneDirective) {
@@ -239,7 +329,7 @@ export default function RehearsalDrawer({
     }
   };
 
-  const handleSubmitDecision = async (decisionText: string) => {
+  const handleSubmitDecision = async (decisionText: string, decisionSource: DecisionSource = 'custom') => {
     const clean = decisionText.trim();
     if (!clean || loading) return;
 
@@ -251,6 +341,7 @@ export default function RehearsalDrawer({
       role: 'user',
       narrative: clean,
       selectedChoiceLabel: clean,
+      decisionSource,
     };
 
     const nextHistory = [...turns, userTurn];
@@ -260,28 +351,20 @@ export default function RehearsalDrawer({
 
     try {
       if (completedAgentTurns >= MAX_TURNS) {
-        const result = (await callRehearsalApi('report', nextHistory, clean)) as RehearsalReport;
+        const { data, source } = await callRehearsalApi('report', nextHistory, clean);
+        const result = data as RehearsalReportResponse;
         setReport({
           ...result,
           strengths: result.strengths || [],
           gaps: sortPreparednessGaps(result.gaps || []),
           householdChecklist: result.householdChecklist || [],
+          ui: surfaceFrom(result.ui, source, 'report', nextHistory),
         });
         setPhase('report');
       } else {
-        const step = await callRehearsalApi('respond', nextHistory, clean) as RehearsalStep;
-        const agentTurn: RehearsalTurn = {
-          id: `agent-${completedAgentTurns + 1}-${++turnSeqRef.current}`,
-          stepNumber: completedAgentTurns + 1,
-          role: 'agent',
-          alertLevel: (step.alertLevel as AlertLevel) || 'Warning',
-          sirenTitle: step.sirenTitle,
-          narrative: step.narrative,
-          critique: step.critique || undefined,
-          consequence: step.consequence || undefined,
-          choices: step.choices || [],
-          sceneDirective: step.sceneDirective,
-        };
+        const { data, source } = await callRehearsalApi('respond', nextHistory, clean);
+        const step = data as RehearsalStep;
+        const agentTurn = buildAgentTurn(step, source, completedAgentTurns + 1, nextHistory);
         setTurns([...nextHistory, agentTurn]);
         if (step.sceneDirective) {
           onApplyDirective(step.sceneDirective);
@@ -304,8 +387,34 @@ export default function RehearsalDrawer({
     setError(null);
     setCustomResponse('');
     setUsedGuidedFallback(false);
+    setStreamSurface([]);
+    setSurfaceData({});
+    setMapStatus('');
     onResetScene();
   };
+
+  // Every component action is re-validated against current state before it has any effect.
+  const handleSurfaceAction = (surfaceId: string, componentId: string, action: GenUIAction) => {
+    const turn = turns.find((t) => t.id === surfaceId && t.role === 'agent');
+    const surface = surfaceId === 'report' ? report?.ui : turn?.ui;
+    const component = surface?.components.find((c) => c.id === componentId);
+    const latest = [...turns].reverse().find((t) => t.role === 'agent');
+    const resolved = resolveAction(component, action, {
+      decisionsOpen: phase === 'active' && !loading && Boolean(turn) && turn?.id === latest?.id,
+      choices: turn?.choices ?? [],
+      shelterIds,
+      roadNames,
+    });
+    if (!resolved) return;
+    if (resolved.kind === 'decision') {
+      void handleSubmitDecision(resolved.text, resolved.source);
+      return;
+    }
+    onFocusScene(resolved.focus);
+    setMapStatus(`Map view moved to ${focusTarget(resolved.focus, shelterNames)}.`);
+  };
+
+  const setSurfaceValue = (key: string, value: string[]) => setSurfaceData((prev) => ({ ...prev, [key]: value }));
 
   const handleCopyChecklist = async () => {
     if (!report) return;
@@ -332,6 +441,19 @@ export default function RehearsalDrawer({
 
   const latestAgentTurn = [...turns].reverse().find((t) => t.role === 'agent');
   const currentStep = turns.filter((t) => t.role === 'agent').length;
+
+  // Components that finished streaming, shown read-only until the validated result arrives.
+  const streamingSurface = streamSurface.length > 0 && (
+    <div className="genui-preview" aria-busy="true">
+      <span className="genui-preview__label">VISUAL GUIDE IN PROGRESS · MAY CHANGE</span>
+      <GenUISurfaceView
+        surfaceId="stream"
+        surface={{ source: 'ai', components: streamSurface }}
+        mode="preview"
+        bindings={bindingsFor()}
+      />
+    </div>
+  );
 
   return (
     <AnimatePresence>
@@ -382,6 +504,7 @@ export default function RehearsalDrawer({
           </div>
 
           {/* Drawer Body */}
+          <p className="sr-only" role="status" aria-live="polite">{mapStatus}</p>
           <div ref={bodyRef} className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
             <RehearsalVisual phase={phase} step={currentStep} disaster={disasterState} profile={profile} report={report} />
             {usedGuidedFallback && (
@@ -515,7 +638,7 @@ export default function RehearsalDrawer({
                   </label>
                 </div>
 
-                {loading && <><ThinkingOrb label="Preparing your scenario" detail={streamPhase} />{streamPreview && <div className="stream-preview" aria-live="off"><span>RESPONSE IN PROGRESS · MAY CHANGE</span><p>{streamPreview}</p></div>}</>}
+                {loading && <><ThinkingOrb label="Preparing your scenario" detail={streamPhase} />{streamPreview && <div className="stream-preview" aria-live="off"><span>RESPONSE IN PROGRESS · MAY CHANGE</span><p>{streamPreview}</p></div>}{streamingSurface}</>}
                 <button
                   type="button"
                   disabled={loading}
@@ -588,34 +711,48 @@ export default function RehearsalDrawer({
 
                       {/* Scenario Narrative */}
                       <p className="text-sm text-slate-800 leading-relaxed">{turn.narrative}</p>
+
+                      {/* Generative visual guide: interactive on the latest turn, collapsed afterwards */}
+                      {hasVisualAids(turn.ui) && (turn.id === latestAgentTurn?.id ? (
+                        <GenUISurfaceView
+                          surfaceId={turn.id}
+                          surface={turn.ui}
+                          mode={loading ? 'readonly' : 'interactive'}
+                          bindings={bindingsFor(turn.choices)}
+                          data={surfaceData}
+                          onDataChange={setSurfaceValue}
+                          onAction={handleSurfaceAction}
+                        />
+                      ) : (
+                        <details className="genui-history">
+                          <summary>Visual guide from turn {turn.stepNumber}</summary>
+                          <GenUISurfaceView
+                            surfaceId={turn.id}
+                            surface={turn.ui}
+                            mode="readonly"
+                            bindings={bindingsFor(turn.choices)}
+                            data={surfaceData}
+                            onDataChange={setSurfaceValue}
+                            onAction={handleSurfaceAction}
+                          />
+                        </details>
+                      ))}
                     </div>
                   );
                 })}
 
                 {/* Active Decision Choices */}
                 {!loading && latestAgentTurn?.choices && latestAgentTurn.choices.length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-slate-100">
-                    <div className="text-xs font-medium text-slate-500">
-                      Choose your response or type your own action:
-                    </div>
-                    {latestAgentTurn.choices.map((choice, index) => (
-                      <button
-                        key={choice.id}
-                        type="button"
-                        onClick={() => handleSubmitDecision(choice.label)}
-                        className="w-full text-left p-3 rounded-lg border border-slate-200 hover:border-emerald-600 hover:bg-emerald-50/40 transition-colors cursor-pointer space-y-0.5"
-                      >
-                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                          <span className="choice-number" aria-hidden="true">0{index + 1}</span>{choice.label}
-                        </div>
-                        <div className="text-xs text-slate-500">{choice.detail}</div>
-                      </button>
-                    ))}
-                  </div>
+                  <DecisionDeck
+                    choices={latestAgentTurn.choices}
+                    cards={decisionCardsOf(latestAgentTurn.ui)}
+                    source={latestAgentTurn.ui?.source ?? 'ai'}
+                    onChoose={(choice, viaCard) => handleSubmitDecision(choice.label, viaCard ? 'DecisionCards' : 'choice')}
+                  />
                 )}
 
                 {loading && (
-                  <><ThinkingOrb label={currentStep >= MAX_TURNS ? 'Preparing your debrief' : 'Considering your decision'} detail={streamPhase} />{streamPreview && <div className="stream-preview" aria-live="off"><span>RESPONSE IN PROGRESS · MAY CHANGE</span><p>{streamPreview}</p></div>}</>
+                  <><ThinkingOrb label={currentStep >= MAX_TURNS ? 'Preparing your debrief' : 'Considering your decision'} detail={streamPhase} />{streamPreview && <div className="stream-preview" aria-live="off"><span>RESPONSE IN PROGRESS · MAY CHANGE</span><p>{streamPreview}</p></div>}{streamingSurface}</>
                 )}
               </div>
             )}
@@ -633,6 +770,18 @@ export default function RehearsalDrawer({
                   </p>
                   <p className="text-xs text-slate-600">This exercise uses simulated conditions and unverified shelters. Check official guidance for real emergencies.</p>
                 </div>
+
+                {report.ui && (
+                  <GenUISurfaceView
+                    surfaceId="report"
+                    surface={report.ui}
+                    mode="readonly"
+                    bindings={bindingsFor()}
+                    data={surfaceData}
+                    onDataChange={setSurfaceValue}
+                    onAction={handleSurfaceAction}
+                  />
+                )}
 
                 {report.strengths.length > 0 && (
                   <div className="space-y-1.5">

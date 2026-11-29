@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint .",
     "clean": "next clean",
-    "test": "tsx --test lib/geospatial/geospatial.test.ts lib/rehearsal/engine.test.ts"
+    "test": "tsx --test lib/geospatial/geospatial.test.ts lib/rehearsal/engine.test.ts lib/genui/genui.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
