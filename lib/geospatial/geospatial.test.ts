@@ -11,6 +11,56 @@ import { parseOverpassToEnvironment } from './osmParser';
 import { CURATED_LOCATIONS } from './presets';
 import { evaluateAllReliefRoutes, evaluateEvacuationRoute } from './routing';
 import { createInitialDisasterState } from '../rehearsal/engine';
+import { buildOverpassQuery, createOverpassClient } from './overpass';
+
+test('Overpass query uses bounded boxes and keeps required features', () => {
+  const query = buildOverpassQuery(3.0325, 101.5344, 260);
+  assert.ok(!query.includes('around:'));
+  assert.match(query, /way\["building"\]\(3\./);
+  assert.ok(query.includes('out body geom'));
+  assert.ok(query.includes('waterway'));
+});
+
+test('Overpass client falls back, shares in-flight requests and caches successes', async () => {
+  let calls = 0;
+  const fetcher = (async () => {
+    calls++;
+    if (calls === 1) return new Response('busy', { status: 503 });
+    return Response.json({ elements: [{ type: 'node', id: 1, lat: 3, lon: 101 }] });
+  }) as typeof fetch;
+  const client = createOverpassClient({ fetcher });
+  const [first, second] = await Promise.all([client.get(3, 101, 260), client.get(3, 101, 260)]);
+  assert.equal(calls, 2);
+  assert.deepEqual(first, second);
+  await client.get(3, 101, 260);
+  assert.equal(calls, 2);
+});
+
+test('Overpass client does not cache failures or partial runtime errors', async () => {
+  let calls = 0;
+  const fetcher = (async () => {
+    calls++;
+    if (calls <= 2) return Response.json({ elements: [], remark: 'runtime error: query timed out' });
+    return Response.json({ elements: [{ type: 'node', id: 1, lat: 3, lon: 101 }] });
+  }) as typeof fetch;
+  const client = createOverpassClient({ fetcher });
+  await assert.rejects(client.get(40, -75, 260), /instant case study/);
+  assert.equal((await client.get(40, -75, 260)).elements.length, 1);
+  assert.equal(calls, 3);
+});
+
+test('regional Overpass endpoint is used only for covered locations', async () => {
+  const hosts: string[] = [];
+  const fetcher = (async (input: string | URL | Request) => {
+    hosts.push(new URL(String(input)).host);
+    return Response.json({ elements: [{ type: 'node', id: 1, lat: 3, lon: 101 }] });
+  }) as typeof fetch;
+  const client = createOverpassClient({ fetcher });
+  await client.get(3, 101, 260);
+  await client.get(40, -75, 260);
+  assert.equal(hosts[0], 'ovp.dresel.systems');
+  assert.equal(hosts[1], 'overpass.private.coffee');
+});
 
 test('latLonToLocalXZ and localXZToLatLon round-trip accurately near Shah Alam', () => {
   const origin = { lat: 3.0257, lon: 101.5391 };

@@ -114,7 +114,7 @@ export default function LocationModal({
               Reconstruct Real-World Environment
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Search for a neighbourhood to illustrate its mapped buildings, roads and waterways. Shelters are simulated and unverified.
+              Search for a neighbourhood to illustrate its mapped buildings, roads and waterways. Map data may not be current; shelters are simulated and unverified.
             </p>
           </div>
           <button
@@ -131,7 +131,7 @@ export default function LocationModal({
           {/* Live OpenStreetMap Search Form */}
           <form onSubmit={handleSearch} className="space-y-2">
             <label htmlFor="location-search-input" className="block text-xs font-medium text-slate-700">
-              Search any neighbourhood or town (OpenStreetMap live reconstruction)
+              Search a neighbourhood or town (OpenStreetMap reconstruction)
             </label>
             <div className="flex items-center gap-2">
               <div className="relative flex-1">

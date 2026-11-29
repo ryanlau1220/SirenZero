@@ -1,13 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { parseOverpassToEnvironment, type OverpassResponse } from '@/lib/geospatial/osmParser';
+import { parseOverpassToEnvironment } from '@/lib/geospatial/osmParser';
+import { overpass } from '@/lib/geospatial/overpass';
 
 const NOMINATIM_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
-const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-];
-
-const USER_AGENT = 'SirenZeroDisasterPreparedness/1.0 (https://sirenzero.app)';
+const USER_AGENT = 'SirenZeroDisasterPreparedness/1.0 (https://sirenzero.ai.studio)';
 
 interface NominatimHit {
   place_id: number;
@@ -113,8 +109,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
   }
 
-  const lat = Number(body.lat);
-  const lon = Number(body.lon);
+  const lat = typeof body.lat === 'number' ? body.lat : NaN;
+  const lon = typeof body.lon === 'number' ? body.lon : NaN;
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -85 || lat > 85 || lon < -180 || lon > 180) {
     return NextResponse.json({ error: 'Valid latitude and longitude coordinates are required.' }, { status: 400 });
   }
@@ -124,72 +120,32 @@ export async function POST(req: NextRequest) {
   const region = String(body.region || '').slice(0, 80);
   const country = String(body.country || '').slice(0, 60);
 
-  const overpassQuery = `
-[out:json][timeout:14];
-(
-  way["building"](around:${radiusMeters},${lat},${lon});
-  way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|service)$"](around:${radiusMeters + 60},${lat},${lon});
-  way["waterway"~"^(river|canal|stream|drain)$"](around:${radiusMeters + 90},${lat},${lon});
-  way["natural"="water"](around:${radiusMeters + 90},${lat},${lon});
-  node["amenity"~"^(school|community_centre|shelter|townhall|place_of_worship)$"](around:${radiusMeters + 80},${lat},${lon});
-);
-out body geom;
-`;
+  try {
+    const raw = await overpass.get(lat, lon, radiusMeters);
+    const env = parseOverpassToEnvironment(raw, {
+      id: `live-${lat.toFixed(4)}-${lon.toFixed(4)}`,
+      name,
+      region,
+      country,
+      center: { lat, lon },
+      radiusMeters,
+    });
 
-  let lastError = 'Overpass geospatial service did not respond.';
-  for (const endpoint of OVERPASS_ENDPOINTS) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 14000);
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-          'User-Agent': USER_AGENT,
+    if (env.buildings.length < 3 && env.roads.length < 2) {
+      return NextResponse.json(
+        {
+          error:
+            'Very little OpenStreetMap building or road data exists at this exact pin. Try a nearby town centre or residential neighbourhood.',
         },
-        body: `data=${encodeURIComponent(overpassQuery)}`,
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-
-      if (!res.ok) {
-        lastError = `OpenStreetMap Overpass returned HTTP ${res.status}.`;
-        continue;
-      }
-
-      const raw = (await res.json()) as OverpassResponse;
-      if (!raw || !Array.isArray(raw.elements)) {
-        lastError = 'OpenStreetMap returned an empty geospatial dataset.';
-        continue;
-      }
-
-      const env = parseOverpassToEnvironment(raw, {
-        id: `live-${lat.toFixed(4)}-${lon.toFixed(4)}`,
-        name,
-        region,
-        country,
-        center: { lat, lon },
-        radiusMeters,
-      });
-
-      if (env.buildings.length < 3 && env.roads.length < 2) {
-        return NextResponse.json(
-          {
-            error:
-              'Very little OpenStreetMap building or road data exists at this exact pin. Try a nearby town centre or residential neighbourhood.',
-          },
-          { status: 422 }
-        );
-      }
-
-      return NextResponse.json({ environment: env });
-    } catch (err) {
-      lastError =
-        err instanceof Error && err.name === 'AbortError'
-          ? 'OpenStreetMap reconstruction timed out. Please try again.'
-          : 'Network error while fetching OpenStreetMap surroundings.';
+        { status: 422 }
+      );
     }
-  }
 
-  return NextResponse.json({ error: lastError }, { status: 502 });
+    return NextResponse.json({ environment: env });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'OpenStreetMap services are unavailable. Try again or choose an instant case study below.' },
+      { status: 503 }
+    );
+  }
 }
